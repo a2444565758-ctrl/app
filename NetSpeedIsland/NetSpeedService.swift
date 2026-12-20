@@ -60,7 +60,8 @@ final class NetSpeedService: NSObject, ObservableObject {
             up: "0 B/s",
             totalDown: "0 B",
             totalUp: "0 B",
-            iface: ifaceName
+            iface: ifaceName,
+            downCompact: "0"
         )
 
         do {
@@ -133,7 +134,8 @@ final class NetSpeedService: NSObject, ObservableObject {
             up: up,
             totalDown: totalD,
             totalUp: totalU,
-            iface: ifaceName
+            iface: ifaceName,
+            downCompact: humanCompact(Double(dDown))
         )
 
         Task { [weak self] in
@@ -186,6 +188,16 @@ final class NetSpeedService: NSObject, ObservableObject {
             return String(format: "%.1f KB/s", bytes / 1024)
         }
         return String(format: "%.1f MB/s", bytes / 1024 / 1024)
+    }
+
+    private func humanCompact(_ bytes: Double) -> String {
+        if bytes < 1024 {
+            return "\(Int(bytes))"
+        }
+        if bytes < 1024 * 1024 {
+            return String(format: "%.0fK", bytes / 1024)
+        }
+        return String(format: "%.1fM", bytes / 1024 / 1024)
     }
 }
 
