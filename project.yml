@@ -34,6 +34,9 @@ targets:
       groups: [common]
       PRODUCT_BUNDLE_IDENTIFIER: com.example.NetSpeedIsland
       PRODUCT_NAME: NetSpeedIsland
+    dependencies:
+      - target: NetSpeedIslandWidget
+        embed: true
 
   NetSpeedIslandWidget:
     type: app-extension
