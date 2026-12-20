@@ -44,9 +44,10 @@ struct NetSpeedIslandWidget: Widget {
                 }
             } compactLeading: {
                 Image(systemName: "arrow.down")
+                    .font(.caption2)
             } compactTrailing: {
-                Text(context.state.down)
-                    .font(.caption2.monospacedDigit())
+                Text(context.state.downCompact.isEmpty ? context.state.down : context.state.downCompact)
+                    .font(.system(size: 11, weight: .medium).monospacedDigit())
             } minimal: {
                 Image(systemName: "arrow.up.arrow.down")
             }
