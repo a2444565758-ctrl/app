@@ -29,6 +29,21 @@ jobs:
             CODE_SIGN_IDENTITY="" \
             build
 
+      - name: Fix bundle identifiers in built plists
+        run: |
+          APP="build/derived/Build/Products/Release-iphoneos/NetSpeedIsland.app"
+          APPEX="$APP/PlugIns/NetSpeedIslandWidget.appex"
+          echo "--- before fix ---"
+          /usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$APP/Info.plist" 2>&1 || true
+          echo "--- writing bundle ids ---"
+          /usr/libexec/PlistBuddy -c "Add :CFBundleIdentifier string com.example.NetSpeedIsland" "$APP/Info.plist" 2>/dev/null || \
+            /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier com.example.NetSpeedIsland" "$APP/Info.plist"
+          /usr/libexec/PlistBuddy -c "Add :CFBundleIdentifier string com.example.NetSpeedIsland.widget" "$APPEX/Info.plist" 2>/dev/null || \
+            /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier com.example.NetSpeedIsland.widget" "$APPEX/Info.plist"
+          echo "--- after fix ---"
+          echo -n "Main:   " && /usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$APP/Info.plist"
+          echo -n "Widget: " && /usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$APPEX/Info.plist"
+
       - name: Verify Widget extension is embedded
         run: |
           APP="build/derived/Build/Products/Release-iphoneos/NetSpeedIsland.app"
