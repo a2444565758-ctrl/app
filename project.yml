@@ -23,6 +23,7 @@ targets:
     info:
       path: NetSpeedIsland/Info.plist
       properties:
+        CFBundleIdentifier: $(PRODUCT_BUNDLE_IDENTIFIER)
         NSSupportsLiveActivities: true
         UIBackgroundModes:
           - location
@@ -46,6 +47,7 @@ targets:
     info:
       path: NetSpeedIslandWidget/Info.plist
       properties:
+        CFBundleIdentifier: $(PRODUCT_BUNDLE_IDENTIFIER)
         NSExtension:
           NSExtensionPointIdentifier: com.apple.widgetkit-extension
     settings:
