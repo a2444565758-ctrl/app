@@ -8,6 +8,7 @@ struct NetSpeedAttributes: ActivityAttributes {
         var totalDown: String
         var totalUp: String
         var iface: String
+        var downCompact: String = ""
     }
 
     var title: String = "网速"
