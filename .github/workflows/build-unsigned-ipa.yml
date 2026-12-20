@@ -16,7 +16,7 @@ jobs:
       - name: Generate Xcode project
         run: xcodegen generate
 
-      - name: Build unsigned app
+      - name: Build unsigned app (with Widget extension)
         run: |
           xcodebuild \
             -project NetSpeedIsland.xcodeproj \
@@ -28,6 +28,17 @@ jobs:
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY="" \
             build
+
+      - name: Verify Widget extension is embedded
+        run: |
+          APP="build/derived/Build/Products/Release-iphoneos/NetSpeedIsland.app"
+          echo "--- .app contents ---"
+          find "$APP" -maxdepth 3 -type d -o -type f | head -50
+          if [ ! -d "$APP/PlugIns/NetSpeedIslandWidget.appex" ]; then
+            echo "ERROR: Widget extension not embedded. Check project.yml dependencies."
+            exit 1
+          fi
+          echo "OK: Widget extension embedded at $APP/PlugIns/NetSpeedIslandWidget.appex"
 
       - name: Package unsigned IPA
         run: |
