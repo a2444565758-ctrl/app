@@ -34,11 +34,21 @@ jobs:
           APP="build/derived/Build/Products/Release-iphoneos/NetSpeedIsland.app"
           echo "--- .app contents ---"
           find "$APP" -maxdepth 3 -type d -o -type f | head -50
-          if [ ! -d "$APP/PlugIns/NetSpeedIslandWidget.appex" ]; then
+          APPEX="$APP/PlugIns/NetSpeedIslandWidget.appex"
+          if [ ! -d "$APPEX" ]; then
             echo "ERROR: Widget extension not embedded. Check project.yml dependencies."
             exit 1
           fi
-          echo "OK: Widget extension embedded at $APP/PlugIns/NetSpeedIslandWidget.appex"
+          echo "OK: Widget extension embedded at $APPEX"
+
+          MAIN_BID=$(/usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$APP/Info.plist")
+          EX_BID=$(/usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$APPEX/Info.plist")
+          echo "Main bundle ID: $MAIN_BID"
+          echo "Extension bundle ID: $EX_BID"
+          case "$EX_BID" in
+            "$MAIN_BID".*) echo "OK: extension bundle ID is a descendant of main app" ;;
+            *) echo "ERROR: extension bundle ID '$EX_BID' is NOT prefixed by '$MAIN_BID.'. iOS will reject install."; exit 1 ;;
+          esac
 
       - name: Package unsigned IPA
         run: |
