@@ -1,0 +1,52 @@
+name: NetSpeedIsland
+options:
+  bundleIdPrefix: com.example
+  deploymentTarget:
+    iOS: "17.0"
+  groupSortPosition: top
+
+settingGroups:
+  common:
+    SWIFT_VERSION: "5.10"
+    SWIFT_OBJC_BRIDGING_HEADER: NetSpeedIsland/NetSpeedIsland-Bridging-Header.h
+    IPHONEOS_DEPLOYMENT_TARGET: "17.0"
+    CODE_SIGN_STYLE: Automatic
+    TARGETED_DEVICE_FAMILY: "1"
+    SUPPORTED_PLATFORMS: iphoneos iphonesimulator
+
+targets:
+  NetSpeedIsland:
+    type: application
+    platform: iOS
+    sources:
+      - NetSpeedIsland
+      - Shared
+    info:
+      path: NetSpeedIsland/Info.plist
+      properties:
+        NSSupportsLiveActivities: true
+        UIBackgroundModes:
+          - location
+        NSLocationAlwaysAndWhenInUseUsageDescription: "用于后台保持灵动岛网速实时更新（可选，会增加耗电）"
+        NSLocationWhenInUseUsageDescription: "用于后台保持灵动岛网速实时更新（可选，会增加耗电）"
+        UILaunchScreen: {}
+    settings:
+      groups: [common]
+      PRODUCT_BUNDLE_IDENTIFIER: com.example.NetSpeedIsland
+      PRODUCT_NAME: NetSpeedIsland
+
+  NetSpeedIslandWidget:
+    type: app-extension
+    platform: iOS
+    sources:
+      - NetSpeedIslandWidget
+      - Shared
+    info:
+      path: NetSpeedIslandWidget/Info.plist
+      properties:
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.widgetkit-extension
+    settings:
+      groups: [common]
+      PRODUCT_BUNDLE_IDENTIFIER: com.example.NetSpeedIsland.widget
+      PRODUCT_NAME: NetSpeedIslandWidget
