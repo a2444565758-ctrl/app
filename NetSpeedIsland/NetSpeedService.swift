@@ -4,6 +4,7 @@ import CoreLocation
 import Foundation
 import Network
 import SwiftUI
+import UIKit
 
 final class NetSpeedService: NSObject, ObservableObject {
     @Published var downText: String = "0 B/s"
@@ -40,6 +41,18 @@ final class NetSpeedService: NSObject, ObservableObject {
     private var lastCompact: String = ""
     private var lastActivityUpdate: Date = .distantPast
 
+    // 优化3 峰值保持：读到 0 时保留上一个速度最多 2 秒
+    private var lastNonZeroDown: UInt64 = 0
+    private var lastNonZeroUp: UInt64 = 0
+    private var lastNonZeroAt: Date = .distantPast
+
+    // 优化2 写盘降频：内存累加，最多每 5 秒落盘一次
+    private var lastSaveAt: Date = .distantPast
+    private var isDirty = false
+
+    // 优化1 后台降频：前台 1 秒，后台 2 秒
+    private var isBackground = false
+
     private let monitor = NWPathMonitor()
     private let pathQueue = DispatchQueue(label: "NetSpeedIsland.path")
     private let locationManager = CLLocationManager()
@@ -67,6 +80,31 @@ final class NetSpeedService: NSObject, ObservableObject {
         }
         monitor.start(queue: pathQueue)
         loadStats()
+
+        // 优化1：监听前后台切换，动态调整采样间隔并在切后台时落盘
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(appDidEnterBackground),
+            name: UIApplication.didEnterBackgroundNotification,
+            object: nil
+        )
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(appDidBecomeActive),
+            name: UIApplication.didBecomeActiveNotification,
+            object: nil
+        )
+    }
+
+    @objc private func appDidEnterBackground() {
+        isBackground = true
+        if isRunning { scheduleTimer() }
+        if isDirty { saveStats() }
+    }
+
+    @objc private func appDidBecomeActive() {
+        isBackground = false
+        if isRunning { scheduleTimer() }
     }
 
     func start() {
@@ -104,6 +142,7 @@ final class NetSpeedService: NSObject, ObservableObject {
     func stop() {
         timer?.invalidate()
         timer = nil
+        if isDirty { saveStats() }
         let current = activity
         Task { await current?.end(nil, dismissalPolicy: .immediate) }
         activity = nil
@@ -125,7 +164,8 @@ final class NetSpeedService: NSObject, ObservableObject {
 
     private func scheduleTimer() {
         timer?.invalidate()
-        timer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
+        let interval: TimeInterval = isBackground ? 2.0 : 1.0
+        timer = Timer.scheduledTimer(withTimeInterval: interval, repeats: true) { [weak self] _ in
             self?.tick()
         }
     }
@@ -146,7 +186,13 @@ final class NetSpeedService: NSObject, ObservableObject {
         todayCellDown += cd; todayCellUp += cu
         monthWiFiDown += wd; monthWiFiUp += wu
         monthCellDown += cd; monthCellUp += cu
-        saveStats()
+
+        let now = Date()
+        // 优化2：统计在内存里累加，最多每 5 秒落盘一次
+        isDirty = true
+        if now.timeIntervalSince(lastSaveAt) >= 5.0 {
+            saveStats()
+        }
 
         let down: UInt64
         let up: UInt64
@@ -157,20 +203,37 @@ final class NetSpeedService: NSObject, ObservableObject {
         } else {
             down = wd + cd; up = wu + cu
         }
-        downText = human(Double(down))
-        upText = human(Double(up))
+
+        // 优化3 峰值保持：读到 0 时保留上一个非零速度最多 2 秒，避免看视频时数字乱跳
+        if down > 0 {
+            lastNonZeroDown = down
+            lastNonZeroUp = up
+            lastNonZeroAt = now
+        }
+        let shownDown: UInt64
+        let shownUp: UInt64
+        if down == 0 && now.timeIntervalSince(lastNonZeroAt) < 2.0 {
+            shownDown = lastNonZeroDown
+            shownUp = lastNonZeroUp
+        } else {
+            shownDown = down
+            shownUp = up
+        }
+
+        downText = human(Double(shownDown))
+        upText = human(Double(shownUp))
 
         let totalD = delta(wifiNow.0, totalStartWifi.0) + delta(cellNow.0, totalStartCell.0)
         let totalU = delta(wifiNow.1, totalStartWifi.1) + delta(cellNow.1, totalStartCell.1)
-        let compact = humanCompact(Double(down))
-        let now = Date()
+        // 优化4：读数整数化缩短，最长 4 字符
+        let compact = humanCompact(Double(shownDown))
 
         if compact != lastCompact || now.timeIntervalSince(lastActivityUpdate) >= 2.0 {
             lastCompact = compact
             lastActivityUpdate = now
             let state = NetSpeedAttributes.ContentState(
-                down: human(Double(down)),
-                up: human(Double(up)),
+                down: human(Double(shownDown)),
+                up: human(Double(shownUp)),
                 totalDown: human(Double(totalD)),
                 totalUp: human(Double(totalU)),
                 iface: ifaceName,
@@ -223,7 +286,7 @@ final class NetSpeedService: NSObject, ObservableObject {
     private func humanCompact(_ bytes: Double) -> String {
         if bytes < 1024 { return "\(Int(bytes))" }
         if bytes < 1024 * 1024 { return String(format: "%.0fK", bytes / 1024) }
-        return String(format: "%.1fM", bytes / 1024 / 1024)
+        return String(format: "%.0fM", bytes / 1024 / 1024)
     }
 
     // MARK: - 统计持久化
@@ -287,6 +350,8 @@ final class NetSpeedService: NSObject, ObservableObject {
         writeU64(d, "lcd", lastCell.0); writeU64(d, "lcu", lastCell.1)
         d.set(dateKey(.day), forKey: key("day"))
         d.set(dateKey(.month), forKey: key("month"))
+        lastSaveAt = Date()
+        isDirty = false
     }
 
     private func rolloverIfNeeded() {
