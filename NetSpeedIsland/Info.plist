@@ -8,12 +8,8 @@
 	<true/>
 	<key>UIBackgroundModes</key>
 	<array>
-		<string>location</string>
+		<string>audio</string>
 	</array>
-	<key>NSLocationAlwaysAndWhenInUseUsageDescription</key>
-	<string>用于后台保持灵动岛网速实时更新（可选，会增加耗电）</string>
-	<key>NSLocationWhenInUseUsageDescription</key>
-	<string>用于后台保持灵动岛网速实时更新（可选，会增加耗电）</string>
 	<key>UILaunchScreen</key>
 	<dict/>
 </dict>
