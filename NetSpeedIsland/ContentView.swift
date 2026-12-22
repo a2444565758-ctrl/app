@@ -22,7 +22,7 @@ struct ContentView: View {
                 statsSection
 
                 Toggle(
-                    "后台保活（耗电，需定位权限）",
+                    "后台保活（静音音频，较省电）",
                     isOn: Binding(
                         get: { service.keepAlive },
                         set: { service.setKeepAlive($0) }
