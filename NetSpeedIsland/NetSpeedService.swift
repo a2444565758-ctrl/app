@@ -1,6 +1,6 @@
 import ActivityKit
+import AVFoundation
 import Combine
-import CoreLocation
 import Foundation
 import Network
 import SwiftUI
@@ -55,15 +55,12 @@ final class NetSpeedService: NSObject, ObservableObject {
 
     private let monitor = NWPathMonitor()
     private let pathQueue = DispatchQueue(label: "NetSpeedIsland.path")
-    private let locationManager = CLLocationManager()
+
+    // 静音音频保活：运行时生成 1 秒静音 wav，无限循环播放
+    private var audioPlayer: AVAudioPlayer?
 
     override init() {
         super.init()
-        locationManager.delegate = self
-        locationManager.desiredAccuracy = 300.0
-        locationManager.distanceFilter = kCLDistanceFilterNone
-        locationManager.allowsBackgroundLocationUpdates = true
-        locationManager.pausesLocationUpdatesAutomatically = false
 
         monitor.pathUpdateHandler = { [weak self] path in
             DispatchQueue.main.async {
@@ -94,6 +91,33 @@ final class NetSpeedService: NSObject, ObservableObject {
             name: UIApplication.didBecomeActiveNotification,
             object: nil
         )
+
+        // 音频被打断（来电、其他 App 播放）后自动恢复静音循环，保证保活不断
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleAudioInterruption(_:)),
+            name: AVAudioSession.interruptionNotification,
+            object: nil
+        )
+    }
+
+    @objc private func handleAudioInterruption(_ notification: Notification) {
+        guard let info = notification.userInfo,
+              let typeValue = info[AVAudioSessionInterruptionTypeKey] as? UInt,
+              let type = AVAudioSession.InterruptionType(rawValue: typeValue) else { return }
+        switch type {
+        case .began:
+            break
+        case .ended:
+            guard keepAlive else { return }
+            if let optionValue = info[AVAudioSessionInterruptionOptionKey] as? UInt,
+               AVAudioSession.InterruptionOptions(rawValue: optionValue).contains(.shouldResume) {
+                try? AVAudioSession.sharedInstance().setActive(true)
+                audioPlayer?.play()
+            }
+        @unknown default:
+            break
+        }
     }
 
     @objc private func appDidEnterBackground() {
@@ -135,7 +159,7 @@ final class NetSpeedService: NSObject, ObservableObject {
         lastCompact = "0"
         lastActivityUpdate = Date()
         isRunning = true
-        statusMessage = "已启动。统计在本机累计；精确统计需开「后台保活」，但会增加耗电。"
+        statusMessage = "已启动。统计在本机累计；精确统计可开「后台保活」（静音音频，较省电）。"
         scheduleTimer()
     }
 
@@ -153,13 +177,57 @@ final class NetSpeedService: NSObject, ObservableObject {
     func setKeepAlive(_ enabled: Bool) {
         keepAlive = enabled
         if enabled {
-            locationManager.requestAlwaysAuthorization()
-            locationManager.startUpdatingLocation()
-            statusMessage = "后台保活已开启：会持续使用定位权限，耗电明显增加，统计也更完整。"
+            do {
+                let session = AVAudioSession.sharedInstance()
+                try session.setCategory(.playback, mode: .default, options: [.mixWithOthers])
+                try session.setActive(true)
+                audioPlayer = try AVAudioPlayer(
+                    data: makeSilentWavData(),
+                    fileTypeHint: AVFileType.wav.rawValue
+                )
+                audioPlayer?.numberOfLoops = -1
+                audioPlayer?.prepareToPlay()
+                audioPlayer?.play()
+                statusMessage = "后台保活已开启：静音音频循环，较省电，统计也更完整。"
+            } catch {
+                statusMessage = "音频保活启动失败：\(error.localizedDescription)"
+            }
         } else {
-            locationManager.stopUpdatingLocation()
+            audioPlayer?.stop()
+            audioPlayer = nil
+            try? AVAudioSession.sharedInstance().setActive(false)
             statusMessage = "后台保活已关闭。切到后台后更新与统计会暂停。"
         }
+    }
+
+    // 运行时生成 1 秒静音 wav（16-bit 单声道），不依赖打包资源
+    private func makeSilentWavData() -> Data {
+        let sampleRate: UInt32 = 44100
+        let channelCount: UInt16 = 1
+        let bits: UInt16 = 16
+        let byteRate = sampleRate * UInt32(channelCount) * UInt32(bits / 8)
+        let blockAlign = channelCount * (bits / 8)
+        let dataSize = byteRate * 1
+        var d = Data()
+        func le<T: FixedWidthInteger>(_ v: T) {
+            var x = v.littleEndian
+            withUnsafeBytes(of: &x) { d.append(contentsOf: $0) }
+        }
+        d.append(contentsOf: Array("RIFF".utf8))
+        le(UInt32(36 + dataSize))
+        d.append(contentsOf: Array("WAVE".utf8))
+        d.append(contentsOf: Array("fmt ".utf8))
+        le(UInt32(16))
+        le(UInt16(1))
+        le(channelCount)
+        le(sampleRate)
+        le(byteRate)
+        le(blockAlign)
+        le(bits)
+        d.append(contentsOf: Array("data".utf8))
+        le(dataSize)
+        d.append(contentsOf: [UInt8](repeating: 0, count: Int(dataSize)))
+        return d
     }
 
     private func scheduleTimer() {
@@ -365,21 +433,6 @@ final class NetSpeedService: NSObject, ObservableObject {
         if d.string(forKey: key("month")) != month {
             resetMonth()
             d.set(month, forKey: key("month"))
-        }
-    }
-}
-
-extension NetSpeedService: CLLocationManagerDelegate {
-    func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
-        switch manager.authorizationStatus {
-        case .authorizedAlways:
-            if keepAlive { manager.startUpdatingLocation() }
-        case .denied, .restricted:
-            DispatchQueue.main.async {
-                self.statusMessage = "定位权限被拒绝，后台保活不可用"
-            }
-        default:
-            break
         }
     }
 }
