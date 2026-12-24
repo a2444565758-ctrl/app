@@ -1,10 +1,15 @@
 import SwiftUI
+import UIKit
 
 struct ContentView: View {
     @EnvironmentObject var service: NetSpeedService
 
     var body: some View {
         ZStack {
+            PiPSourceView { service.setPiPSourceView($0) }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .allowsHitTesting(false)
+
             ScrollView {
                 VStack(spacing: 20) {
                     Text("灵动岛网速监控")
@@ -35,6 +40,20 @@ struct ContentView: View {
                         .font(.caption2)
                         .foregroundStyle(.secondary)
 
+                    DisclosureGroup("诊断信息（可复制）") {
+                        Text(service.diagnosticText)
+                            .font(.system(size: 10, design: .monospaced))
+                            .foregroundStyle(.secondary)
+                            .textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        Button("复制诊断信息") {
+                            UIPasteboard.general.string = service.diagnosticText
+                        }
+                        .font(.caption)
+                        .buttonStyle(.bordered)
+                    }
+                    .font(.subheadline)
+
                     Button(service.isRunning ? "停止监控" : "开始监控") {
                         if service.isRunning {
                             service.stop()
@@ -52,10 +71,6 @@ struct ContentView: View {
                 }
                 .padding()
             }
-            PiPSourceView { service.setPiPSourceView($0) }
-                .frame(width: 1, height: 1)
-                .opacity(0.01)
-                .allowsHitTesting(false)
         }
     }
 
@@ -141,9 +156,12 @@ struct PiPSourceView: UIViewRepresentable {
     let onReady: (UIView) -> Void
 
     func makeUIView(context: Context) -> UIView {
-        let view = UIView(frame: CGRect(x: 0, y: 0, width: 1, height: 1))
+        let view = UIView(frame: CGRect(x: 0, y: 0, width: 300, height: 300))
         view.backgroundColor = .clear
         view.isOpaque = false
+        view.layer.backgroundColor = UIColor.clear.cgColor
+        view.layer.isOpaque = false
+        view.alpha = 0.01
         DispatchQueue.main.async { onReady(view) }
         return view
     }
