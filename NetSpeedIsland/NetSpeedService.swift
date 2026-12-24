@@ -13,6 +13,9 @@ final class NetSpeedService: NSObject, ObservableObject {
     @Published var isRunning: Bool = false
     @Published var keepAlive: Bool = false
     @Published var statusMessage: String = "尚未启动"
+    @Published var pipStatus: String = "未开启"
+
+    private var pipSourceView: UIView?
 
     // 今日 / 本月统计（按网络分开）
     @Published var todayWiFiDown: UInt64 = 0
@@ -84,6 +87,10 @@ final class NetSpeedService: NSObject, ObservableObject {
         if savedKeepAlive {
             startSilentAudio()
         }
+
+        PiPKeepAliveManager.shared.$status
+            .receive(on: DispatchQueue.main)
+            .assign(to: &$pipStatus)
 
         // 优化1：监听前后台切换，动态调整采样间隔并在切后台时落盘
         NotificationCenter.default.addObserver(
@@ -165,7 +172,7 @@ final class NetSpeedService: NSObject, ObservableObject {
         lastActivityUpdate = Date()
         isRunning = true
         statusMessage = keepAlive
-            ? "已启动，后台保活已开启：切到后台灵动岛仍会更新。"
+            ? "已启动，0.1pt 隐藏小窗 + 静音保活已开启：切到后台灵动岛仍会更新。"
             : "已启动，但后台保活未开启：切到后台后灵动岛会停更，可在上方打开开关。"
         scheduleTimer()
     }
@@ -178,7 +185,22 @@ final class NetSpeedService: NSObject, ObservableObject {
         Task { await current?.end(nil, dismissalPolicy: .immediate) }
         activity = nil
         isRunning = false
+        stopPiP()
         statusMessage = "已停止"
+    }
+
+    func setPiPSourceView(_ view: UIView) {
+        pipSourceView = view
+    }
+
+    /// 必须在「开始监控」按钮的同步调用栈中调用，iOS 才允许拉起 PiP
+    func startPiP() {
+        guard keepAlive else { return }
+        PiPKeepAliveManager.shared.start(from: pipSourceView)
+    }
+
+    func stopPiP() {
+        PiPKeepAliveManager.shared.stop()
     }
 
     func setKeepAlive(_ enabled: Bool) {
@@ -189,6 +211,7 @@ final class NetSpeedService: NSObject, ObservableObject {
                 statusMessage = "后台保活已开启：静音音频循环，较省电，统计也更完整。"
             }
         } else {
+            stopPiP()
             stopSilentAudio()
             statusMessage = "后台保活已关闭。切到后台后更新与统计会暂停。"
         }
