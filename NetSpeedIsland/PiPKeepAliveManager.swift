@@ -92,10 +92,7 @@ final class PiPKeepAliveManager: NSObject, AVPictureInPictureControllerDelegate 
             activeVideoCallSourceView: sourceView,
             contentViewController: content
         )
-        guard let pip = AVPictureInPictureController(contentSource: source) else {
-            status = "画中画控制器初始化失败"
-            return
-        }
+        let pip = AVPictureInPictureController(contentSource: source)
         pip.delegate = self
         pip.canStartPictureInPictureAutomaticallyFromInline = true
         controller = pip
