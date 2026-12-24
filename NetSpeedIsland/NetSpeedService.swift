@@ -14,8 +14,13 @@ final class NetSpeedService: NSObject, ObservableObject {
     @Published var keepAlive: Bool = false
     @Published var statusMessage: String = "尚未启动"
     @Published var pipStatus: String = "未开启"
+    @Published var diagnosticText: String = "尚未开始"
 
     private var pipSourceView: UIView?
+    private var tickCount: Int = 0
+    private var updateCount: Int = 0
+    private var lastUpdateAt: Date = .distantPast
+    private var lastSubmittedCompact: String = ""
 
     // 今日 / 本月统计（按网络分开）
     @Published var todayWiFiDown: UInt64 = 0
@@ -40,8 +45,7 @@ final class NetSpeedService: NSObject, ObservableObject {
     private var totalStartCell: (UInt64, UInt64) = (0, 0)
     private var statsReady = false
 
-    // 灵动岛更新节流：有变化才重绘，保底 2 秒一次
-    private var lastCompact: String = ""
+    // 灵动岛更新节流：前台每次 tick 更新，后台 2 秒保底
     private var lastActivityUpdate: Date = .distantPast
 
     // 优化3 峰值保持：读到 0 时保留上一个速度最多 2 秒
@@ -136,11 +140,13 @@ final class NetSpeedService: NSObject, ObservableObject {
         isBackground = true
         if isRunning { scheduleTimer() }
         if isDirty { saveStats() }
+        refreshDiagnostics()
     }
 
     @objc private func appDidBecomeActive() {
         isBackground = false
         if isRunning { scheduleTimer() }
+        refreshDiagnostics()
     }
 
     func start() {
@@ -168,12 +174,12 @@ final class NetSpeedService: NSObject, ObservableObject {
             statusMessage = "启动实时活动失败：\(error.localizedDescription)"
             return
         }
-        lastCompact = "0"
         lastActivityUpdate = Date()
         isRunning = true
         statusMessage = keepAlive
             ? "已启动，0.1pt 隐藏小窗 + 静音保活已开启：切到后台灵动岛仍会更新。"
             : "已启动，但后台保活未开启：切到后台后灵动岛会停更，可在上方打开开关。"
+        refreshDiagnostics()
         scheduleTimer()
     }
 
@@ -210,11 +216,13 @@ final class NetSpeedService: NSObject, ObservableObject {
             if startSilentAudio() {
                 statusMessage = "后台保活已开启：静音音频循环，较省电，统计也更完整。"
             }
+            if isRunning { startPiP() }
         } else {
             stopPiP()
             stopSilentAudio()
             statusMessage = "后台保活已关闭。切到后台后更新与统计会暂停。"
         }
+        refreshDiagnostics()
     }
 
     @discardableResult
@@ -284,6 +292,7 @@ final class NetSpeedService: NSObject, ObservableObject {
     }
 
     private func tick() {
+        tickCount += 1
         rolloverIfNeeded()
 
         let wifiNow = readCounters(interface: "en0")
@@ -340,10 +349,13 @@ final class NetSpeedService: NSObject, ObservableObject {
         let totalU = delta(wifiNow.1, totalStartWifi.1) + delta(cellNow.1, totalStartCell.1)
         // 优化4：读数整数化缩短，最长 4 字符
         let compact = humanCompact(Double(shownDown))
+        lastSubmittedCompact = compact
 
-        if compact != lastCompact || now.timeIntervalSince(lastActivityUpdate) >= 2.0 {
-            lastCompact = compact
+        // 前台每次 tick 都提交，后台按 2 秒保底，避免节流导致灵动岛看起来不跳
+        if !isBackground || now.timeIntervalSince(lastActivityUpdate) >= 2.0 {
             lastActivityUpdate = now
+            updateCount += 1
+            lastUpdateAt = now
             let state = NetSpeedAttributes.ContentState(
                 down: human(Double(shownDown)),
                 up: human(Double(shownUp)),
@@ -359,6 +371,32 @@ final class NetSpeedService: NSObject, ObservableObject {
                 )
             }
         }
+        refreshDiagnostics()
+    }
+
+    func refreshDiagnostics() {
+        let age: String
+        if lastUpdateAt == .distantPast {
+            age = "从未"
+        } else {
+            age = String(format: "%.1f 秒前", Date().timeIntervalSince(lastUpdateAt))
+        }
+        let appState: String
+        switch UIApplication.shared.applicationState {
+        case .active: appState = "前台"
+        case .inactive: appState = "不活跃"
+        case .background: appState = "后台"
+        @unknown default: appState = "未知"
+        }
+        let session = AVAudioSession.sharedInstance()
+        let intervalText = isBackground ? "2.0" : "1.0"
+        diagnosticText = """
+        tick=\(tickCount)  update=\(updateCount)  上次更新=\(age)
+        最后提交 downCompact=\(lastSubmittedCompact)  采样间隔=\(intervalText)s
+        状态=\(appState)  低电量=\(ProcessInfo.processInfo.isLowPowerModeEnabled ? "开" : "关")
+        保活开关=\(keepAlive)  音频: category=\(session.category.rawValue) active=\(session.isActive)
+        \(PiPKeepAliveManager.shared.makeDiagnostic())
+        """
     }
 
     private func readCounters(interface: String?) -> (UInt64, UInt64) {
