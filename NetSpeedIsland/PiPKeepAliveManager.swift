@@ -18,6 +18,9 @@ final class PiPKeepAliveManager: NSObject, AVPictureInPictureControllerDelegate 
     private weak var sourceView: UIView?
     private var shouldAutoRestart = false
     private var backgroundTask: UIBackgroundTaskIdentifier = .invalid
+    private var startAttempts = 0
+    private var retryWorkItem: DispatchWorkItem?
+    private var lastFailure: String = "无"
 
     private override init() {
         super.init()
@@ -41,33 +44,80 @@ final class PiPKeepAliveManager: NSObject, AVPictureInPictureControllerDelegate 
 
     /// 需在具体用户点击（如「开始监控」）的同步调用栈中调用
     func start(from view: UIView?) {
+        if let view { sourceView = view }
         guard isSupported else {
             status = "此设备不支持画中画"
+            lastFailure = "isPictureInPictureSupported() == false"
             return
         }
-        guard let view else {
-            status = "等待视图就绪，请再点一次开始监控"
-            return
-        }
-        sourceView = view
         shouldAutoRestart = true
+        startAttempts = 0
+        lastFailure = "无"
 
         // VideoCall PiP 需要有已激活的 playback 音频会话
-        let session = AVAudioSession.sharedInstance()
-        try? session.setCategory(.playback, mode: .default, options: [.mixWithOthers])
-        try? session.setActive(true)
+        do {
+            let session = AVAudioSession.sharedInstance()
+            try session.setCategory(.playback, mode: .default, options: [.mixWithOthers])
+            try session.setActive(true)
+        } catch {
+            lastFailure = "音频会话激活失败：\(error.localizedDescription)"
+        }
+
+        attemptStart()
+    }
+
+    private func attemptStart() {
+        retryWorkItem?.cancel()
+        guard shouldAutoRestart else { return }
+
+        if controller?.isPictureInPictureActive == true {
+            isActive = true
+            status = "0.1pt 隐藏小窗运行中"
+            return
+        }
+
+        startAttempts += 1
+        guard let sourceView, sourceView.window != nil else {
+            status = "等待视图就绪，重试中 (\(startAttempts)/5)"
+            lastFailure = "sourceView.window == nil"
+            scheduleRetry()
+            return
+        }
 
         if controller == nil {
             setupController()
         }
-        guard let controller else { return }
-        if !controller.isPictureInPictureActive {
-            controller.startPictureInPicture()
+        guard let controller else {
+            status = "画中画控制器初始化失败"
+            return
         }
+
+        status = "正在拉起小窗 (\(startAttempts)/5)"
+        controller.startPictureInPicture()
+        scheduleRetry()
+    }
+
+    private func scheduleRetry() {
+        guard shouldAutoRestart else { return }
+        guard startAttempts < 5 else {
+            if controller?.isPictureInPictureActive != true {
+                status = "小窗启动失败（重试 5 次仍未激活）"
+            }
+            return
+        }
+        let item = DispatchWorkItem { [weak self] in
+            guard let self, self.shouldAutoRestart else { return }
+            if self.controller?.isPictureInPictureActive == true { return }
+            self.attemptStart()
+        }
+        retryWorkItem = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6, execute: item)
     }
 
     func stop() {
         shouldAutoRestart = false
+        retryWorkItem?.cancel()
+        retryWorkItem = nil
         endBackgroundTask()
         controller?.stopPictureInPicture()
         controller = nil
@@ -101,8 +151,10 @@ final class PiPKeepAliveManager: NSObject, AVPictureInPictureControllerDelegate 
     // MARK: - AVPictureInPictureControllerDelegate
 
     func pictureInPictureControllerDidStartPictureInPicture(_ pictureInPictureController: AVPictureInPictureController) {
+        retryWorkItem?.cancel()
         isActive = true
         status = "0.1pt 隐藏小窗运行中"
+        lastFailure = "无"
     }
 
     func pictureInPictureControllerDidStopPictureInPicture(_ pictureInPictureController: AVPictureInPictureController) {
@@ -113,7 +165,8 @@ final class PiPKeepAliveManager: NSObject, AVPictureInPictureControllerDelegate 
         if UIApplication.shared.applicationState == .active {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in
                 guard let self, self.shouldAutoRestart else { return }
-                self.controller?.startPictureInPicture()
+                self.startAttempts = 0
+                self.attemptStart()
             }
         }
     }
@@ -123,7 +176,28 @@ final class PiPKeepAliveManager: NSObject, AVPictureInPictureControllerDelegate 
         failedToStartPictureInPictureWithError error: Error
     ) {
         isActive = false
+        lastFailure = error.localizedDescription
         status = "小窗启动失败：\(error.localizedDescription)"
+        scheduleRetry()
+    }
+
+    // MARK: - 诊断
+
+    func makeDiagnostic() -> String {
+        let session = AVAudioSession.sharedInstance()
+        let srcInfo: String
+        if let sourceView {
+            let alphaText = String(format: "%.2f", sourceView.alpha)
+            srcInfo = "window=\(sourceView.window != nil),size=\(Int(sourceView.bounds.width))x\(Int(sourceView.bounds.height)),alpha=\(alphaText)"
+        } else {
+            srcInfo = "nil"
+        }
+        return """
+        PiP: supported=\(isSupported), active=\(isActive), attempts=\(startAttempts), controller=\(controller != nil)
+        sourceView: \(srcInfo)
+        audio: category=\(session.category.rawValue), active=\(session.isActive), other=\(session.isOtherAudioPlaying)
+        PiP失败原因: \(lastFailure)
+        """
     }
 
     // MARK: - 前后台
@@ -138,8 +212,9 @@ final class PiPKeepAliveManager: NSObject, AVPictureInPictureControllerDelegate 
 
     @objc private func appDidBecomeActive() {
         endBackgroundTask()
-        if shouldAutoRestart, let controller, !controller.isPictureInPictureActive {
-            controller.startPictureInPicture()
+        if shouldAutoRestart, controller != nil, !(controller?.isPictureInPictureActive ?? false) {
+            startAttempts = 0
+            attemptStart()
         }
     }
 
