@@ -8,10 +8,18 @@ jobs:
     runs-on: macos-15-intel
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Install XcodeGen
-        run: brew install xcodegen
+        run: |
+          curl -fsSL -o /tmp/xcodegen.zip \
+            https://github.com/yonaskolb/XcodeGen/releases/download/2.49.1/xcodegen.zip
+          unzip -q /tmp/xcodegen.zip -d /tmp/xcodegen
+          INSTALL_SH=$(find /tmp/xcodegen -name install.sh -type f | head -1)
+          test -n "$INSTALL_SH" || { echo "install.sh not found"; find /tmp/xcodegen -maxdepth 3; exit 1; }
+          sudo "$INSTALL_SH" /usr/local
+          file /usr/local/bin/xcodegen
+          xcodegen --version
 
       - name: Generate Xcode project
         run: xcodegen generate
@@ -43,6 +51,8 @@ jobs:
           echo "--- after fix ---"
           echo -n "Main:   " && /usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$APP/Info.plist"
           echo -n "Widget: " && /usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$APPEX/Info.plist"
+          echo "--- UIBackgroundModes ---"
+          /usr/libexec/PlistBuddy -c "Print :UIBackgroundModes" "$APP/Info.plist"
 
       - name: Verify Widget extension is embedded
         run: |
@@ -65,6 +75,12 @@ jobs:
             *) echo "ERROR: extension bundle ID '$EX_BID' is NOT prefixed by '$MAIN_BID.'. iOS will reject install."; exit 1 ;;
           esac
 
+          if ! /usr/libexec/PlistBuddy -c "Print :UIBackgroundModes" "$APP/Info.plist" | grep -q "audio"; then
+            echo "ERROR: UIBackgroundModes does not include audio; background keep-alive will fail."
+            exit 1
+          fi
+          echo "OK: background audio mode present"
+
       - name: Package unsigned IPA
         run: |
           mkdir -p build/ipa/Payload
@@ -74,7 +90,7 @@ jobs:
           cd ../..
 
       - name: Upload IPA artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: NetSpeedIsland-unsigned-IPA
           path: build/ipa/NetSpeedIsland-unsigned.ipa
