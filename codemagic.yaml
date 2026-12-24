@@ -1,0 +1,90 @@
+workflows:
+  ios-unsigned:
+    name: Build unsigned IPA
+    instance_type: mac_mini_m2
+    max_build_duration: 60
+    environment:
+      xcode: latest
+    scripts:
+      - name: Install XcodeGen and generate Xcode project
+        script: |
+          set -e
+          curl -fsSL -o /tmp/xcodegen.zip \
+            https://github.com/yonaskolb/XcodeGen/releases/download/2.49.1/xcodegen.zip
+          rm -rf /tmp/xcodegen
+          unzip -q /tmp/xcodegen.zip -d /tmp/xcodegen
+          INSTALL_SH=$(find /tmp/xcodegen -name install.sh -type f | head -1)
+          test -n "$INSTALL_SH" || { echo "install.sh not found"; find /tmp/xcodegen -maxdepth 3; exit 1; }
+          PREFIX="$HOME/.local"
+          mkdir -p "$PREFIX"
+          "$INSTALL_SH" "$PREFIX"
+          export PATH="$PREFIX/bin:$PATH"
+          xcodegen --version
+          xcodegen generate
+
+      - name: Build unsigned app (with Widget extension)
+        script: |
+          set -e
+          xcodebuild \
+            -project NetSpeedIsland.xcodeproj \
+            -scheme NetSpeedIsland \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build/derived \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            build
+
+      - name: Fix bundle identifiers in built plists
+        script: |
+          set -e
+          APP="build/derived/Build/Products/Release-iphoneos/NetSpeedIsland.app"
+          APPEX="$APP/PlugIns/NetSpeedIslandWidget.appex"
+          echo "--- before fix ---"
+          /usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$APP/Info.plist" 2>&1 || true
+          echo "--- writing bundle ids ---"
+          /usr/libexec/PlistBuddy -c "Add :CFBundleIdentifier string com.example.NetSpeedIsland" "$APP/Info.plist" 2>/dev/null || \
+            /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier com.example.NetSpeedIsland" "$APP/Info.plist"
+          /usr/libexec/PlistBuddy -c "Add :CFBundleIdentifier string com.example.NetSpeedIsland.widget" "$APPEX/Info.plist" 2>/dev/null || \
+            /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier com.example.NetSpeedIsland.widget" "$APPEX/Info.plist"
+          echo "--- after fix ---"
+          echo -n "Main:   " && /usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$APP/Info.plist"
+          echo -n "Widget: " && /usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$APPEX/Info.plist"
+
+      - name: Verify Widget extension is embedded
+        script: |
+          set -e
+          APP="build/derived/Build/Products/Release-iphoneos/NetSpeedIsland.app"
+          APPEX="$APP/PlugIns/NetSpeedIslandWidget.appex"
+          if [ ! -d "$APPEX" ]; then
+            echo "ERROR: Widget extension not embedded."
+            exit 1
+          fi
+          echo "OK: Widget extension embedded at $APPEX"
+          MAIN_BID=$(/usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$APP/Info.plist")
+          EX_BID=$(/usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$APPEX/Info.plist")
+          echo "Main bundle ID: $MAIN_BID"
+          echo "Extension bundle ID: $EX_BID"
+          case "$EX_BID" in
+            "$MAIN_BID".*) echo "OK: extension bundle ID is a descendant of main app" ;;
+            *) echo "ERROR: extension bundle ID '$EX_BID' is NOT prefixed by '$MAIN_BID.'"; exit 1 ;;
+          esac
+          if ! /usr/libexec/PlistBuddy -c "Print :UIBackgroundModes" "$APP/Info.plist" | grep -q "audio"; then
+            echo "ERROR: UIBackgroundModes does not include audio."
+            exit 1
+          fi
+          echo "OK: background audio mode present"
+
+      - name: Package unsigned IPA
+        script: |
+          set -e
+          mkdir -p build/ipa/Payload
+          rm -rf build/ipa/Payload/*
+          cp -R build/derived/Build/Products/Release-iphoneos/NetSpeedIsland.app build/ipa/Payload/
+          cd build/ipa
+          zip -qr NetSpeedIsland-unsigned.ipa Payload
+          ls -lh NetSpeedIsland-unsigned.ipa
+
+    artifacts:
+      - build/ipa/*.ipa
