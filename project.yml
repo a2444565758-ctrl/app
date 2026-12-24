@@ -26,9 +26,7 @@ targets:
         CFBundleIdentifier: $(PRODUCT_BUNDLE_IDENTIFIER)
         NSSupportsLiveActivities: true
         UIBackgroundModes:
-          - location
-        NSLocationAlwaysAndWhenInUseUsageDescription: "用于后台保持灵动岛网速实时更新（可选，会增加耗电）"
-        NSLocationWhenInUseUsageDescription: "用于后台保持灵动岛网速实时更新（可选，会增加耗电）"
+          - audio
         UILaunchScreen: {}
     settings:
       groups: [common]
