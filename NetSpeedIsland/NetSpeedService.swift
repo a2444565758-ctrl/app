@@ -354,15 +354,9 @@ final class NetSpeedService: NSObject, ObservableObject {
             )
             Task { [weak self] in
                 guard let self, let activity = self.activity else { return }
-                do {
-                    try await activity.update(
-                        .init(state: state, staleDate: Date().addingTimeInterval(10))
-                    )
-                } catch {
-                    await MainActor.run {
-                        self.statusMessage = "更新失败：\(error.localizedDescription)"
-                    }
-                }
+                await activity.update(
+                    .init(state: state, staleDate: Date().addingTimeInterval(10))
+                )
             }
         }
     }
