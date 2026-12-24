@@ -78,6 +78,13 @@ final class NetSpeedService: NSObject, ObservableObject {
         monitor.start(queue: pathQueue)
         loadStats()
 
+        // 后台保活默认开启，并记住用户上次的开关选择
+        let savedKeepAlive = (UserDefaults.standard.object(forKey: "ns.keepAlive") as? Bool) ?? true
+        keepAlive = savedKeepAlive
+        if savedKeepAlive {
+            startSilentAudio()
+        }
+
         // 优化1：监听前后台切换，动态调整采样间隔并在切后台时落盘
         NotificationCenter.default.addObserver(
             self,
@@ -110,11 +117,9 @@ final class NetSpeedService: NSObject, ObservableObject {
             break
         case .ended:
             guard keepAlive else { return }
-            if let optionValue = info[AVAudioSessionInterruptionOptionKey] as? UInt,
-               AVAudioSession.InterruptionOptions(rawValue: optionValue).contains(.shouldResume) {
-                try? AVAudioSession.sharedInstance().setActive(true)
-                audioPlayer?.play()
-            }
+            // 中断结束后重建静音循环，不严格依赖 shouldResume
+            stopSilentAudio()
+            startSilentAudio()
         @unknown default:
             break
         }
@@ -159,7 +164,9 @@ final class NetSpeedService: NSObject, ObservableObject {
         lastCompact = "0"
         lastActivityUpdate = Date()
         isRunning = true
-        statusMessage = "已启动。统计在本机累计；精确统计可开「后台保活」（静音音频，较省电）。"
+        statusMessage = keepAlive
+            ? "已启动，后台保活已开启：切到后台灵动岛仍会更新。"
+            : "已启动，但后台保活未开启：切到后台后灵动岛会停更，可在上方打开开关。"
         scheduleTimer()
     }
 
@@ -176,28 +183,43 @@ final class NetSpeedService: NSObject, ObservableObject {
 
     func setKeepAlive(_ enabled: Bool) {
         keepAlive = enabled
+        UserDefaults.standard.set(enabled, forKey: "ns.keepAlive")
         if enabled {
-            do {
-                let session = AVAudioSession.sharedInstance()
-                try session.setCategory(.playback, mode: .default, options: [.mixWithOthers])
-                try session.setActive(true)
-                audioPlayer = try AVAudioPlayer(
-                    data: makeSilentWavData(),
-                    fileTypeHint: AVFileType.wav.rawValue
-                )
-                audioPlayer?.numberOfLoops = -1
-                audioPlayer?.prepareToPlay()
-                audioPlayer?.play()
+            if startSilentAudio() {
                 statusMessage = "后台保活已开启：静音音频循环，较省电，统计也更完整。"
-            } catch {
-                statusMessage = "音频保活启动失败：\(error.localizedDescription)"
             }
         } else {
-            audioPlayer?.stop()
-            audioPlayer = nil
-            try? AVAudioSession.sharedInstance().setActive(false)
+            stopSilentAudio()
             statusMessage = "后台保活已关闭。切到后台后更新与统计会暂停。"
         }
+    }
+
+    @discardableResult
+    private func startSilentAudio() -> Bool {
+        if let player = audioPlayer, player.isPlaying { return true }
+        do {
+            let session = AVAudioSession.sharedInstance()
+            try session.setCategory(.playback, mode: .default, options: [.mixWithOthers])
+            try session.setActive(true)
+            let player = try AVAudioPlayer(
+                data: makeSilentWavData(),
+                fileTypeHint: AVFileType.wav.rawValue
+            )
+            player.numberOfLoops = -1
+            player.prepareToPlay()
+            player.play()
+            audioPlayer = player
+            return true
+        } catch {
+            statusMessage = "音频保活启动失败：\(error.localizedDescription)"
+            return false
+        }
+    }
+
+    private func stopSilentAudio() {
+        audioPlayer?.stop()
+        audioPlayer = nil
+        try? AVAudioSession.sharedInstance().setActive(false)
     }
 
     // 运行时生成 1 秒静音 wav（16-bit 单声道），不依赖打包资源
@@ -311,7 +333,7 @@ final class NetSpeedService: NSObject, ObservableObject {
                 guard let self, let activity = self.activity else { return }
                 do {
                     try await activity.update(
-                        .init(state: state, staleDate: Date().addingTimeInterval(3))
+                        .init(state: state, staleDate: Date().addingTimeInterval(10))
                     )
                 } catch {
                     await MainActor.run {
