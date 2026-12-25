@@ -394,7 +394,7 @@ final class NetSpeedService: NSObject, ObservableObject {
         tick=\(tickCount)  update=\(updateCount)  上次更新=\(age)
         最后提交 downCompact=\(lastSubmittedCompact)  采样间隔=\(intervalText)s
         状态=\(appState)  低电量=\(ProcessInfo.processInfo.isLowPowerModeEnabled ? "开" : "关")
-        保活开关=\(keepAlive)  音频: category=\(session.category.rawValue) active=\(session.isActive)
+        保活开关=\(keepAlive)  音频: category=\(session.category.rawValue) active=\(audioPlayer?.isPlaying ?? false)
         \(PiPKeepAliveManager.shared.makeDiagnostic())
         """
     }
