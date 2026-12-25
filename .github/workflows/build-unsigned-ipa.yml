@@ -75,11 +75,15 @@ jobs:
             *) echo "ERROR: extension bundle ID '$EX_BID' is NOT prefixed by '$MAIN_BID.'. iOS will reject install."; exit 1 ;;
           esac
 
-          if ! /usr/libexec/PlistBuddy -c "Print :UIBackgroundModes" "$APP/Info.plist" | grep -q "audio"; then
-            echo "ERROR: UIBackgroundModes does not include audio; background keep-alive will fail."
-            exit 1
-          fi
-          echo "OK: background audio mode present"
+          MODES=$(/usr/libexec/PlistBuddy -c "Print :UIBackgroundModes" "$APP/Info.plist")
+          echo "$MODES"
+          for m in audio location; do
+            if ! echo "$MODES" | grep -q "$m"; then
+              echo "ERROR: UIBackgroundModes does not include $m; background keep-alive will fail."
+              exit 1
+            fi
+          done
+          echo "OK: background audio + location modes present"
 
       - name: Package unsigned IPA
         run: |
