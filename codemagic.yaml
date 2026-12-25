@@ -79,6 +79,13 @@ workflows:
             fi
           done
           echo "OK: background audio + location modes present"
+          FREQ=$(/usr/libexec/PlistBuddy -c "Print :NSSupportsLiveActivitiesFrequentUpdates" "$APP/Info.plist" 2>/dev/null || echo "missing")
+          echo "NSSupportsLiveActivitiesFrequentUpdates=$FREQ"
+          if [ "$FREQ" != "true" ]; then
+            echo "ERROR: NSSupportsLiveActivitiesFrequentUpdates is not true."
+            exit 1
+          fi
+          echo "OK: frequent Live Activity updates declared"
 
       - name: Package unsigned IPA
         script: |
