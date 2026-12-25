@@ -26,6 +26,13 @@ final class NetSpeedService: NSObject, ObservableObject, CLLocationManagerDelega
     private var bgEnteredAt: Date?
     private var lastBgSeconds: TimeInterval = 0
 
+    // 后台更新诊断：提交/完成次数、单次延迟、两次完成之间的最大间隔
+    private var bgSubmitCount: Int = 0
+    private var bgDoneCount: Int = 0
+    private var lastUpdateLatencyMs: Double = -1
+    private var lastBgDoneAt: Date?
+    private var maxBgDoneGap: TimeInterval = 0
+
     // 后台定位保活（低精度，仅用于让进程在后台存活）
     private let locationManager = CLLocationManager()
     private var locationUpdatesCount: Int = 0
@@ -155,6 +162,8 @@ final class NetSpeedService: NSObject, ObservableObject, CLLocationManagerDelega
         isBackground = true
         bgTicks = 0
         bgEnteredAt = Date()
+        lastBgDoneAt = nil
+        maxBgDoneGap = 0
         if keepAlive { startLocationKeepAlive() }
         if isRunning { scheduleTimer() }
         if isDirty { saveStats() }
@@ -426,24 +435,38 @@ final class NetSpeedService: NSObject, ObservableObject, CLLocationManagerDelega
         let compact = humanCompact(Double(shownDown))
         lastSubmittedCompact = compact
 
-        // 前台每次 tick 都提交，后台按 2 秒保底，避免节流导致灵动岛看起来不跳
-        if !isBackground || now.timeIntervalSince(lastActivityUpdate) >= 2.0 {
-            lastActivityUpdate = now
-            updateCount += 1
-            lastUpdateAt = now
-            let state = NetSpeedAttributes.ContentState(
-                down: human(Double(shownDown)),
-                up: human(Double(shownUp)),
-                totalDown: human(Double(totalD)),
-                totalUp: human(Double(totalU)),
-                iface: ifaceName,
-                downCompact: compact
+        // 每个 tick 都提交一次（后台 tick 本身已是 2 秒一次），不做时间门槛跳过，避免边界抖动丢更新
+        lastActivityUpdate = now
+        updateCount += 1
+        lastUpdateAt = now
+        if isBackground { bgSubmitCount += 1 }
+        let submitAt = now
+        let state = NetSpeedAttributes.ContentState(
+            down: human(Double(shownDown)),
+            up: human(Double(shownUp)),
+            totalDown: human(Double(totalD)),
+            totalUp: human(Double(totalU)),
+            iface: ifaceName,
+            downCompact: compact
+        )
+        Task { [weak self] in
+            guard let self, let activity = self.activity else { return }
+            await activity.update(
+                .init(state: state, staleDate: nil, relevanceScore: 1.0)
             )
-            Task { [weak self] in
-                guard let self, let activity = self.activity else { return }
-                await activity.update(
-                    .init(state: state, staleDate: Date().addingTimeInterval(10))
-                )
+            let doneAt = Date()
+            let latencyMs = doneAt.timeIntervalSince(submitAt) * 1000
+            DispatchQueue.main.async {
+                self.lastUpdateLatencyMs = latencyMs
+                if self.isBackground {
+                    self.bgDoneCount += 1
+                    if let last = self.lastBgDoneAt {
+                        self.maxBgDoneGap = max(self.maxBgDoneGap, doneAt.timeIntervalSince(last))
+                    }
+                    self.lastBgDoneAt = doneAt
+                } else {
+                    self.lastBgDoneAt = nil
+                }
             }
         }
         refreshDiagnostics()
@@ -480,6 +503,8 @@ final class NetSpeedService: NSObject, ObservableObject, CLLocationManagerDelega
         case .notDetermined: authText = "未决定"
         @unknown default: authText = "未知"
         }
+        let latencyText = lastUpdateLatencyMs < 0 ? "无" : String(format: "%.0fms", lastUpdateLatencyMs)
+        let gapText = String(format: "%.1f 秒", maxBgDoneGap)
         diagnosticText = """
         tick=\(tickCount)  update=\(updateCount)  上次更新=\(age)
         最后提交 downCompact=\(lastSubmittedCompact)  采样间隔=\(intervalText)s
@@ -487,6 +512,7 @@ final class NetSpeedService: NSObject, ObservableObject, CLLocationManagerDelega
         保活开关=\(keepAlive)  音频: category=\(session.category.rawValue) active=\(audioPlayer?.isPlaying ?? false)
         定位: 授权=\(authText) upd=\(locationUpdating) 次数=\(locationUpdatesCount) 后台定位=\(locationManager.allowsBackgroundLocationUpdates)
         \(bgInfo)
+        后台提交=\(bgSubmitCount) 后台完成=\(bgDoneCount) 延迟=\(latencyText) 后台最大完成间隔=\(gapText)
         """
     }
 
