@@ -1,26 +1,36 @@
 import ActivityKit
 import AVFoundation
 import Combine
+import CoreLocation
 import Foundation
 import Network
 import SwiftUI
 import UIKit
 
-final class NetSpeedService: NSObject, ObservableObject {
+final class NetSpeedService: NSObject, ObservableObject, CLLocationManagerDelegate {
     @Published var downText: String = "0 B/s"
     @Published var upText: String = "0 B/s"
     @Published var ifaceName: String = "—"
     @Published var isRunning: Bool = false
     @Published var keepAlive: Bool = false
     @Published var statusMessage: String = "尚未启动"
-    @Published var pipStatus: String = "未开启"
     @Published var diagnosticText: String = "尚未开始"
 
-    private var pipSourceView: UIView?
     private var tickCount: Int = 0
     private var updateCount: Int = 0
     private var lastUpdateAt: Date = .distantPast
     private var lastSubmittedCompact: String = ""
+
+    // 后台存活诊断：后台期间 tick 计数与时长
+    private var bgTicks: Int = 0
+    private var bgEnteredAt: Date?
+    private var lastBgSeconds: TimeInterval = 0
+
+    // 后台定位保活（低精度，仅用于让进程在后台存活）
+    private let locationManager = CLLocationManager()
+    private var locationUpdatesCount: Int = 0
+    private var locationUpdating: Bool = false
+    private var didPromptAlways: Bool = false
 
     // 今日 / 本月统计（按网络分开）
     @Published var todayWiFiDown: UInt64 = 0
@@ -88,13 +98,18 @@ final class NetSpeedService: NSObject, ObservableObject {
         // 后台保活默认开启，并记住用户上次的开关选择
         let savedKeepAlive = (UserDefaults.standard.object(forKey: "ns.keepAlive") as? Bool) ?? true
         keepAlive = savedKeepAlive
+
+        // 定位保活初始化：低精度、仅维持后台运行
+        locationManager.delegate = self
+        locationManager.desiredAccuracy = kCLLocationAccuracyThreeKilometers
+        locationManager.distanceFilter = 50
+        locationManager.pausesLocationUpdatesAutomatically = false
+        locationManager.activityType = .other
+
         if savedKeepAlive {
             startSilentAudio()
+            startLocationKeepAlive()
         }
-
-        PiPKeepAliveManager.shared.$status
-            .receive(on: DispatchQueue.main)
-            .assign(to: &$pipStatus)
 
         // 优化1：监听前后台切换，动态调整采样间隔并在切后台时落盘
         NotificationCenter.default.addObserver(
@@ -138,12 +153,19 @@ final class NetSpeedService: NSObject, ObservableObject {
 
     @objc private func appDidEnterBackground() {
         isBackground = true
+        bgTicks = 0
+        bgEnteredAt = Date()
+        if keepAlive { startLocationKeepAlive() }
         if isRunning { scheduleTimer() }
         if isDirty { saveStats() }
         refreshDiagnostics()
     }
 
     @objc private func appDidBecomeActive() {
+        if let entered = bgEnteredAt {
+            lastBgSeconds = Date().timeIntervalSince(entered)
+            bgEnteredAt = nil
+        }
         isBackground = false
         if isRunning { scheduleTimer() }
         refreshDiagnostics()
@@ -177,7 +199,7 @@ final class NetSpeedService: NSObject, ObservableObject {
         lastActivityUpdate = Date()
         isRunning = true
         statusMessage = keepAlive
-            ? "已启动，0.1pt 隐藏小窗 + 静音保活已开启：切到后台灵动岛仍会更新。"
+            ? "已启动，后台保活已开启（定位 + 静音）：切到后台灵动岛仍会更新。"
             : "已启动，但后台保活未开启：切到后台后灵动岛会停更，可在上方打开开关。"
         refreshDiagnostics()
         scheduleTimer()
@@ -191,22 +213,7 @@ final class NetSpeedService: NSObject, ObservableObject {
         Task { await current?.end(nil, dismissalPolicy: .immediate) }
         activity = nil
         isRunning = false
-        stopPiP()
         statusMessage = "已停止"
-    }
-
-    func setPiPSourceView(_ view: UIView) {
-        pipSourceView = view
-    }
-
-    /// 必须在「开始监控」按钮的同步调用栈中调用，iOS 才允许拉起 PiP
-    func startPiP() {
-        guard keepAlive else { return }
-        PiPKeepAliveManager.shared.start(from: pipSourceView)
-    }
-
-    func stopPiP() {
-        PiPKeepAliveManager.shared.stop()
     }
 
     func setKeepAlive(_ enabled: Bool) {
@@ -214,15 +221,82 @@ final class NetSpeedService: NSObject, ObservableObject {
         UserDefaults.standard.set(enabled, forKey: "ns.keepAlive")
         if enabled {
             if startSilentAudio() {
-                statusMessage = "后台保活已开启：静音音频循环，较省电，统计也更完整。"
+                statusMessage = "后台保活已开启：定位 + 静音保活，切到后台仍会更新。"
             }
-            if isRunning { startPiP() }
+            startLocationKeepAlive()
         } else {
-            stopPiP()
+            stopLocationKeepAlive()
             stopSilentAudio()
             statusMessage = "后台保活已关闭。切到后台后更新与统计会暂停。"
         }
         refreshDiagnostics()
+    }
+
+    // MARK: - 后台定位保活（低精度，仅用于让进程在后台存活）
+
+    func startLocationKeepAlive() {
+        guard CLLocationManager.locationServicesEnabled() else {
+            statusMessage = "系统定位服务已关闭，定位保活不可用。"
+            refreshDiagnostics()
+            return
+        }
+        switch locationManager.authorizationStatus {
+        case .notDetermined:
+            locationManager.requestAlwaysAuthorization()
+        case .authorizedAlways:
+            beginLocationUpdates()
+        case .authorizedWhenInUse:
+            beginLocationUpdates()
+            if !didPromptAlways {
+                didPromptAlways = true
+                locationManager.requestAlwaysAuthorization()
+            }
+        case .denied, .restricted:
+            statusMessage = "定位权限被拒绝：请到 设置 → 隐私与安全性 → 定位服务 中允许本 App「始终允许」。"
+        @unknown default:
+            break
+        }
+        refreshDiagnostics()
+    }
+
+    private func beginLocationUpdates() {
+        locationManager.allowsBackgroundLocationUpdates = true
+        locationManager.pausesLocationUpdatesAutomatically = false
+        locationManager.showsBackgroundLocationIndicator = false
+        locationManager.startUpdatingLocation()
+        locationUpdating = true
+    }
+
+    private func stopLocationKeepAlive() {
+        locationManager.stopUpdatingLocation()
+        locationManager.allowsBackgroundLocationUpdates = false
+        locationUpdating = false
+    }
+
+    func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
+        switch manager.authorizationStatus {
+        case .authorizedAlways:
+            if keepAlive { beginLocationUpdates() }
+            statusMessage = "定位权限已授权（始终允许）：后台保活生效中。"
+        case .authorizedWhenInUse:
+            if keepAlive {
+                beginLocationUpdates()
+                if !didPromptAlways {
+                    didPromptAlways = true
+                    manager.requestAlwaysAuthorization()
+                }
+            }
+            statusMessage = "当前定位权限为「使用期间」：请改成「始终允许」，否则切到后台会停止更新。"
+        case .denied, .restricted:
+            statusMessage = "定位权限被拒绝：请到 设置 → 隐私与安全性 → 定位服务 中允许本 App「始终允许」。"
+        default:
+            break
+        }
+        refreshDiagnostics()
+    }
+
+    func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
+        locationUpdatesCount += locations.count
     }
 
     @discardableResult
@@ -293,6 +367,7 @@ final class NetSpeedService: NSObject, ObservableObject {
 
     private func tick() {
         tickCount += 1
+        if isBackground { bgTicks += 1 }
         rolloverIfNeeded()
 
         let wifiNow = readCounters(interface: "en0")
@@ -390,12 +465,28 @@ final class NetSpeedService: NSObject, ObservableObject {
         }
         let session = AVAudioSession.sharedInstance()
         let intervalText = isBackground ? "2.0" : "1.0"
+        let bgInfo: String
+        if let entered = bgEnteredAt {
+            bgInfo = "后台累计 tick=\(bgTicks)  本次后台=\(String(format: "%.1f", max(0, Date().timeIntervalSince(entered)))) 秒"
+        } else {
+            bgInfo = "后台累计 tick=\(bgTicks)  上次后台=\(String(format: "%.1f", lastBgSeconds)) 秒"
+        }
+        let authText: String
+        switch locationManager.authorizationStatus {
+        case .authorizedAlways: authText = "始终允许"
+        case .authorizedWhenInUse: authText = "使用期间"
+        case .denied: authText = "已拒绝"
+        case .restricted: authText = "受限"
+        case .notDetermined: authText = "未决定"
+        @unknown default: authText = "未知"
+        }
         diagnosticText = """
         tick=\(tickCount)  update=\(updateCount)  上次更新=\(age)
         最后提交 downCompact=\(lastSubmittedCompact)  采样间隔=\(intervalText)s
         状态=\(appState)  低电量=\(ProcessInfo.processInfo.isLowPowerModeEnabled ? "开" : "关")
         保活开关=\(keepAlive)  音频: category=\(session.category.rawValue) active=\(audioPlayer?.isPlaying ?? false)
-        \(PiPKeepAliveManager.shared.makeDiagnostic())
+        定位: 授权=\(authText) upd=\(locationUpdating) 次数=\(locationUpdatesCount) 后台定位=\(locationManager.allowsBackgroundLocationUpdates)
+        \(bgInfo)
         """
     }
 
