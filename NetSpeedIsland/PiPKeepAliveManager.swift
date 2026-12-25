@@ -21,6 +21,7 @@ final class PiPKeepAliveManager: NSObject, AVPictureInPictureControllerDelegate 
     private var startAttempts = 0
     private var retryWorkItem: DispatchWorkItem?
     private var lastFailure: String = "无"
+    private var audioSessionActivated = false
 
     private override init() {
         super.init()
@@ -59,7 +60,9 @@ final class PiPKeepAliveManager: NSObject, AVPictureInPictureControllerDelegate 
             let session = AVAudioSession.sharedInstance()
             try session.setCategory(.playback, mode: .default, options: [.mixWithOthers])
             try session.setActive(true)
+            audioSessionActivated = true
         } catch {
+            audioSessionActivated = false
             lastFailure = "音频会话激活失败：\(error.localizedDescription)"
         }
 
@@ -122,6 +125,7 @@ final class PiPKeepAliveManager: NSObject, AVPictureInPictureControllerDelegate 
         controller?.stopPictureInPicture()
         controller = nil
         contentController = nil
+        audioSessionActivated = false
         isActive = false
         status = "已关闭"
     }
@@ -195,7 +199,7 @@ final class PiPKeepAliveManager: NSObject, AVPictureInPictureControllerDelegate 
         return """
         PiP: supported=\(isSupported), active=\(isActive), attempts=\(startAttempts), controller=\(controller != nil)
         sourceView: \(srcInfo)
-        audio: category=\(session.category.rawValue), active=\(session.isActive), other=\(session.isOtherAudioPlaying)
+        audio: category=\(session.category.rawValue), audioActivated=\(audioSessionActivated), other=\(session.isOtherAudioPlaying)
         PiP失败原因: \(lastFailure)
         """
     }
