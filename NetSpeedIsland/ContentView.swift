@@ -5,12 +5,7 @@ struct ContentView: View {
     @EnvironmentObject var service: NetSpeedService
 
     var body: some View {
-        ZStack {
-            PiPSourceView { service.setPiPSourceView($0) }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .allowsHitTesting(false)
-
-            ScrollView {
+        ScrollView {
                 VStack(spacing: 20) {
                     Text("灵动岛网速监控")
                         .font(.title2)
@@ -28,17 +23,13 @@ struct ContentView: View {
                     statsSection
 
                     Toggle(
-                        "后台保活（0.1pt 隐藏小窗 + 静音）",
+                        "后台保活（定位 + 静音，较省电）",
                         isOn: Binding(
                             get: { service.keepAlive },
                             set: { service.setKeepAlive($0) }
                         )
                     )
                     .font(.subheadline)
-
-                    Text("画中画：\(service.pipStatus)")
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
 
                     DisclosureGroup("诊断信息（可复制）") {
                         Text(service.diagnosticText)
@@ -59,7 +50,6 @@ struct ContentView: View {
                             service.stop()
                         } else {
                             service.start()
-                            service.startPiP()
                         }
                     }
                     .buttonStyle(.borderedProminent)
@@ -69,8 +59,7 @@ struct ContentView: View {
                         .foregroundStyle(.secondary)
                         .multilineTextAlignment(.center)
                 }
-                .padding()
-            }
+            .padding()
         }
     }
 
@@ -149,22 +138,4 @@ struct ContentView: View {
         }
         return String(format: "%.2f GB", b / 1024 / 1024 / 1024)
     }
-}
-
-/// 提供一个在视图层级中的 UIView，作为 VideoCall PiP 的 activeVideoCallSourceView
-struct PiPSourceView: UIViewRepresentable {
-    let onReady: (UIView) -> Void
-
-    func makeUIView(context: Context) -> UIView {
-        let view = UIView(frame: CGRect(x: 0, y: 0, width: 300, height: 300))
-        view.backgroundColor = .clear
-        view.isOpaque = false
-        view.layer.backgroundColor = UIColor.clear.cgColor
-        view.layer.isOpaque = false
-        view.alpha = 0.01
-        DispatchQueue.main.async { onReady(view) }
-        return view
-    }
-
-    func updateUIView(_ uiView: UIView, context: Context) {}
 }
