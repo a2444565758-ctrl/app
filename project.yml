@@ -27,6 +27,9 @@ targets:
         NSSupportsLiveActivities: true
         UIBackgroundModes:
           - audio
+          - location
+        NSLocationWhenInUseUsageDescription: "低精度定位仅用于在后台保持灵动岛网速实时更新，不采集精确位置"
+        NSLocationAlwaysAndWhenInUseUsageDescription: "低精度定位仅用于在后台保持灵动岛网速实时更新，不采集精确位置"
         UILaunchScreen: {}
     settings:
       groups: [common]
