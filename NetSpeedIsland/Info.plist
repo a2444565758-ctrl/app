@@ -9,7 +9,12 @@
 	<key>UIBackgroundModes</key>
 	<array>
 		<string>audio</string>
+		<string>location</string>
 	</array>
+	<key>NSLocationWhenInUseUsageDescription</key>
+	<string>低精度定位仅用于在后台保持灵动岛网速实时更新，不采集精确位置</string>
+	<key>NSLocationAlwaysAndWhenInUseUsageDescription</key>
+	<string>低精度定位仅用于在后台保持灵动岛网速实时更新，不采集精确位置</string>
 	<key>UILaunchScreen</key>
 	<dict/>
 </dict>
