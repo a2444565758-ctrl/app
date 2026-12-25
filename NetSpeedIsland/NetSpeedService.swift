@@ -33,6 +33,11 @@ final class NetSpeedService: NSObject, ObservableObject, CLLocationManagerDelega
     private var lastBgDoneAt: Date?
     private var maxBgDoneGap: TimeInterval = 0
 
+    // 自愈与挂起诊断
+    private var selfHealCount: Int = 0
+    private var suspendCount: Int = 0
+    private var lastTickAt: Date = .distantPast
+
     // 后台定位保活（低精度，仅用于让进程在后台存活）
     private let locationManager = CLLocationManager()
     private var locationUpdatesCount: Int = 0
@@ -109,7 +114,8 @@ final class NetSpeedService: NSObject, ObservableObject, CLLocationManagerDelega
         // 定位保活初始化：低精度、仅维持后台运行
         locationManager.delegate = self
         locationManager.desiredAccuracy = kCLLocationAccuracyThreeKilometers
-        locationManager.distanceFilter = 50
+        // 不按距离过滤：静止时也要持续收到定位回调，避免无回调时进程被系统挂起
+        locationManager.distanceFilter = kCLDistanceFilterNone
         locationManager.pausesLocationUpdatesAutomatically = false
         locationManager.activityType = .other
 
@@ -139,6 +145,34 @@ final class NetSpeedService: NSObject, ObservableObject, CLLocationManagerDelega
             name: AVAudioSession.interruptionNotification,
             object: nil
         )
+
+        // 音频会话被系统重置 / 路由变化时自愈
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleMediaServicesReset),
+            name: AVAudioSession.mediaServicesWereResetNotification,
+            object: nil
+        )
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleAudioRouteChange),
+            name: AVAudioSession.routeChangeNotification,
+            object: nil
+        )
+    }
+
+    @objc private func handleMediaServicesReset() {
+        guard keepAlive else { return }
+        stopSilentAudio()
+        if startSilentAudio() { selfHealCount += 1 }
+        refreshDiagnostics()
+    }
+
+    @objc private func handleAudioRouteChange() {
+        guard keepAlive, !(audioPlayer?.isPlaying ?? false) else { return }
+        stopSilentAudio()
+        if startSilentAudio() { selfHealCount += 1 }
+        refreshDiagnostics()
     }
 
     @objc private func handleAudioInterruption(_ notification: Notification) {
@@ -152,7 +186,7 @@ final class NetSpeedService: NSObject, ObservableObject, CLLocationManagerDelega
             guard keepAlive else { return }
             // 中断结束后重建静音循环，不严格依赖 shouldResume
             stopSilentAudio()
-            startSilentAudio()
+            if startSilentAudio() { selfHealCount += 1 }
         @unknown default:
             break
         }
@@ -176,6 +210,16 @@ final class NetSpeedService: NSObject, ObservableObject, CLLocationManagerDelega
             bgEnteredAt = nil
         }
         isBackground = false
+        if keepAlive {
+            if !(audioPlayer?.isPlaying ?? false) {
+                stopSilentAudio()
+                if startSilentAudio() { selfHealCount += 1 }
+            }
+            if !locationUpdating {
+                startLocationKeepAlive()
+                selfHealCount += 1
+            }
+        }
         if isRunning { scheduleTimer() }
         refreshDiagnostics()
     }
@@ -308,6 +352,14 @@ final class NetSpeedService: NSObject, ObservableObject, CLLocationManagerDelega
         locationUpdatesCount += locations.count
     }
 
+    func locationManager(_ manager: CLLocationManager, didFailWithError error: Error) {
+        let ns = error as NSError
+        // 用户拒绝授权由授权回调处理；其他失败（定位暂不可用等）标记后由 tick 自愈重试
+        if ns.domain == kCLErrorDomain && ns.code == CLError.denied.rawValue { return }
+        locationUpdating = false
+        refreshDiagnostics()
+    }
+
     @discardableResult
     private func startSilentAudio() -> Bool {
         if let player = audioPlayer, player.isPlaying { return true }
@@ -376,7 +428,25 @@ final class NetSpeedService: NSObject, ObservableObject, CLLocationManagerDelega
 
     private func tick() {
         tickCount += 1
+        let tickNow = Date()
+        if lastTickAt != .distantPast, tickNow.timeIntervalSince(lastTickAt) > 5.0 {
+            suspendCount += 1
+        }
+        lastTickAt = tickNow
         if isBackground { bgTicks += 1 }
+
+        // 保活自愈：音频停止或定位停止时立刻重建
+        if keepAlive {
+            if !(audioPlayer?.isPlaying ?? false) {
+                stopSilentAudio()
+                if startSilentAudio() { selfHealCount += 1 }
+            }
+            if !locationUpdating {
+                startLocationKeepAlive()
+                selfHealCount += 1
+            }
+        }
+
         rolloverIfNeeded()
 
         let wifiNow = readCounters(interface: "en0")
@@ -513,6 +583,7 @@ final class NetSpeedService: NSObject, ObservableObject, CLLocationManagerDelega
         定位: 授权=\(authText) upd=\(locationUpdating) 次数=\(locationUpdatesCount) 后台定位=\(locationManager.allowsBackgroundLocationUpdates)
         \(bgInfo)
         后台提交=\(bgSubmitCount) 后台完成=\(bgDoneCount) 延迟=\(latencyText) 后台最大完成间隔=\(gapText)
+        挂起次数=\(suspendCount) 自愈次数=\(selfHealCount)
         """
     }
 
