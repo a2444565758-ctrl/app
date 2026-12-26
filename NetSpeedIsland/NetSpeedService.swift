@@ -53,6 +53,13 @@ final class NetSpeedService: NSObject, ObservableObject, CLLocationManagerDelega
     private var recreateCount: Int = 0
     private var lastState: NetSpeedAttributes.ContentState?
 
+    // 旧活动清理：强杀 App 后遗留的实时活动会留在灵动岛/锁屏，须在启动/开始时清掉
+    private var orphanCleanupCount: Int = 0
+    // 本次活动统一用更高的相关性分数，压过任何漏网的旧活动（旧版停在 1.0）
+    private let activeRelevanceScore: Double = 2.0
+    // 后台停留不足该秒数时不重建活动，避免频繁切换 App 造成反复重建
+    private let minBackgroundForRecreate: TimeInterval = 30
+
     // 自愈与挂起诊断
     private var selfHealCount: Int = 0
     private var suspendCount: Int = 0
@@ -144,6 +151,9 @@ final class NetSpeedService: NSObject, ObservableObject, CLLocationManagerDelega
             startLocationKeepAlive()
         }
 
+        // 启动时清掉上次进程遗留的实时活动（强杀 App 后它不会自动消失）
+        cleanupOrphanActivities(keeping: nil, reason: "启动")
+
         // 优化1：监听前后台切换，动态调整采样间隔并在切后台时落盘
         NotificationCenter.default.addObserver(
             self,
@@ -218,6 +228,18 @@ final class NetSpeedService: NSObject, ObservableObject, CLLocationManagerDelega
         if visible { refreshDiagnostics(force: true) }
     }
 
+    // 结束不属于本次监控的遗留实时活动（保留 keepingID 对应的活动）
+    private func cleanupOrphanActivities(keeping keepingID: String?, reason: String) {
+        let existing = Activity<NetSpeedAttributes>.activities
+        let orphans = existing.filter { $0.id != keepingID }
+        guard !orphans.isEmpty else { return }
+        orphanCleanupCount += orphans.count
+        appendLog("清理遗留活动 \(orphans.count) 个(\(reason))")
+        for a in orphans {
+            Task { await a.end(nil, dismissalPolicy: .immediate) }
+        }
+    }
+
     private func selfHealAudio(_ reason: String) {
         stopSilentAudio()
         if startSilentAudio() {
@@ -286,8 +308,10 @@ final class NetSpeedService: NSObject, ObservableObject, CLLocationManagerDelega
                 appendLog("自愈: 定位重启(回前台) #\(selfHealCount)")
             }
         }
-        // 仅从真实后台返回时重建（下拉通知中心/控制中心只是临时 inactive，不算切后台）
-        if isRunning && returnedFromBackground { recreateActivity() }
+        // 仅从真实后台返回且停留足够久时重建（下拉通知中心/控制中心只是临时 inactive；短暂切换不重建）
+        if isRunning && returnedFromBackground && lastBgSeconds >= minBackgroundForRecreate {
+            recreateActivity()
+        }
         if isRunning { scheduleTimer() }
         refreshDiagnostics()
     }
@@ -301,10 +325,12 @@ final class NetSpeedService: NSObject, ObservableObject, CLLocationManagerDelega
             iface: ifaceName, downCompact: "0"
         )
         let state = lastState ?? fallback
+        // 先清掉任何不在本次跟踪中的遗留活动（只保留 old），再建新、结束旧
+        cleanupOrphanActivities(keeping: old?.id, reason: "重建前")
         do {
             let fresh = try Activity.request(
                 attributes: NetSpeedAttributes(),
-                content: .init(state: state, staleDate: nil),
+                content: .init(state: state, staleDate: nil, relevanceScore: activeRelevanceScore),
                 pushType: nil
             )
             activity = fresh
@@ -338,10 +364,12 @@ final class NetSpeedService: NSObject, ObservableObject, CLLocationManagerDelega
             down: "0 B/s", up: "0 B/s", totalDown: "0 B", totalUp: "0 B",
             iface: ifaceName, downCompact: "0"
         )
+        // 灵动岛上只允许存在本次的活动：请求前先清掉全部遗留活动
+        cleanupOrphanActivities(keeping: nil, reason: "开始监控")
         do {
             activity = try Activity.request(
                 attributes: NetSpeedAttributes(),
-                content: .init(state: state, staleDate: nil),
+                content: .init(state: state, staleDate: nil, relevanceScore: activeRelevanceScore),
                 pushType: nil
             )
         } catch {
@@ -367,6 +395,8 @@ final class NetSpeedService: NSObject, ObservableObject, CLLocationManagerDelega
         let current = activity
         Task { await current?.end(nil, dismissalPolicy: .immediate) }
         activity = nil
+        // 结束本次活动后，顺带把不属于它的遗留活动也清掉
+        cleanupOrphanActivities(keeping: current?.id, reason: "停止监控")
         lastState = nil
         lastSubmittedKey = ""
         isRunning = false
@@ -604,8 +634,11 @@ final class NetSpeedService: NSObject, ObservableObject, CLLocationManagerDelega
             shownUp = up
         }
 
-        downText = human(Double(shownDown))
-        upText = human(Double(shownUp))
+        // 文本没变就不赋值，避免每秒触发 SwiftUI 整页刷新
+        let newDownText = human(Double(shownDown))
+        let newUpText = human(Double(shownUp))
+        if downText != newDownText { downText = newDownText }
+        if upText != newUpText { upText = newUpText }
 
         let totalD = delta(wifiNow.0, totalStartWifi.0) + delta(cellNow.0, totalStartCell.0)
         let totalU = delta(wifiNow.1, totalStartWifi.1) + delta(cellNow.1, totalStartCell.1)
@@ -640,6 +673,7 @@ final class NetSpeedService: NSObject, ObservableObject, CLLocationManagerDelega
         if isBackground { bgSubmitCount += 1 }
         appendLog("\(tag) 提交 \(compact)")
         let submitAt = now
+        let relevance = activeRelevanceScore
         Task { [weak self] in
             guard let self else { return }
             guard let activity = self.activity else {
@@ -647,7 +681,7 @@ final class NetSpeedService: NSObject, ObservableObject, CLLocationManagerDelega
                 return
             }
             await activity.update(
-                .init(state: state, staleDate: nil, relevanceScore: 1.0)
+                .init(state: state, staleDate: nil, relevanceScore: relevance)
             )
             let doneAt = Date()
             let latencyMs = doneAt.timeIntervalSince(submitAt) * 1000
@@ -714,7 +748,7 @@ final class NetSpeedService: NSObject, ObservableObject, CLLocationManagerDelega
         定位: 授权=\(authText) upd=\(locationUpdating) 次数=\(locationUpdatesCount) 后台定位=\(locationManager.allowsBackgroundLocationUpdates)
         \(bgInfo)
         后台提交=\(bgSubmitCount) 后台完成=\(bgDoneCount) 延迟=\(latencyText) 后台最大完成间隔=\(gapText)
-        额度节省: 跳过更新=\(skipUpdateCount) 重建活动=\(recreateCount)
+        额度节省: 跳过更新=\(skipUpdateCount) 重建活动=\(recreateCount) 清理遗留=\(orphanCleanupCount)
         挂起次数=\(suspendCount) 自愈次数=\(selfHealCount)
         ——— 最近5分钟日志（新→旧，共 \(logEntries.count) 条）———
         \(logText)
@@ -768,10 +802,22 @@ final class NetSpeedService: NSObject, ObservableObject, CLLocationManagerDelega
         d.set(String(v), forKey: key(k))
     }
 
-    private func dateKey(_ component: Calendar.Component) -> String {
+    // 日期 formatter 复用，避免每个 tick 都新建（DateFormatter 初始化较贵）
+    private static let dayFormatter: DateFormatter = {
         let f = DateFormatter()
-        f.dateFormat = (component == .day) ? "yyyy-MM-dd" : "yyyy-MM"
-        return f.string(from: Date())
+        f.dateFormat = "yyyy-MM-dd"
+        return f
+    }()
+    private static let monthFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.dateFormat = "yyyy-MM"
+        return f
+    }()
+
+    private func dateKey(_ component: Calendar.Component) -> String {
+        component == .day
+            ? Self.dayFormatter.string(from: Date())
+            : Self.monthFormatter.string(from: Date())
     }
 
     private func resetToday() {
