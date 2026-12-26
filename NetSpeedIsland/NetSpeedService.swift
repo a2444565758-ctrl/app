@@ -33,6 +33,12 @@ final class NetSpeedService: NSObject, ObservableObject, CLLocationManagerDelega
     private var lastBgDoneAt: Date?
     private var maxBgDoneGap: TimeInterval = 0
 
+    // 额度节省：灵动岛要显示的内容完全没变时不提交 update；回前台时重建活动刷新系统配额
+    private var lastSubmittedKey: String = ""
+    private var skipUpdateCount: Int = 0
+    private var recreateCount: Int = 0
+    private var lastState: NetSpeedAttributes.ContentState?
+
     // 自愈与挂起诊断
     private var selfHealCount: Int = 0
     private var suspendCount: Int = 0
@@ -205,9 +211,11 @@ final class NetSpeedService: NSObject, ObservableObject, CLLocationManagerDelega
     }
 
     @objc private func appDidBecomeActive() {
+        var returnedFromBackground = false
         if let entered = bgEnteredAt {
             lastBgSeconds = Date().timeIntervalSince(entered)
             bgEnteredAt = nil
+            returnedFromBackground = true
         }
         isBackground = false
         if keepAlive {
@@ -220,8 +228,39 @@ final class NetSpeedService: NSObject, ObservableObject, CLLocationManagerDelega
                 selfHealCount += 1
             }
         }
+        // 仅从真实后台返回时重建（下拉通知中心/控制中心只是临时 inactive，不算切后台）
+        if isRunning && returnedFromBackground { recreateActivity() }
         if isRunning { scheduleTimer() }
         refreshDiagnostics()
+    }
+
+    // 回到前台时重建实时活动：旧活动在后台可能已耗尽更新额度，重建即刷新额度（与手动停止再开始等效）
+    private func recreateActivity() {
+        guard isRunning else { return }
+        let old = activity
+        let fallback = NetSpeedAttributes.ContentState(
+            down: "0 B/s", up: "0 B/s", totalDown: "0 B", totalUp: "0 B",
+            iface: ifaceName, downCompact: "0"
+        )
+        let state = lastState ?? fallback
+        do {
+            let fresh = try Activity.request(
+                attributes: NetSpeedAttributes(),
+                content: .init(state: state, staleDate: nil),
+                pushType: nil
+            )
+            activity = fresh
+            lastSubmittedKey = stateKey(state)
+            lastActivityUpdate = Date()
+            recreateCount += 1
+            if let old { Task { await old.end(nil, dismissalPolicy: .immediate) } }
+        } catch {
+            statusMessage = "重建实时活动失败：\(error.localizedDescription)"
+        }
+    }
+
+    private func stateKey(_ s: NetSpeedAttributes.ContentState) -> String {
+        "\(s.down)|\(s.up)|\(s.totalDown)|\(s.totalUp)|\(s.iface)|\(s.downCompact)"
     }
 
     func start() {
@@ -250,6 +289,8 @@ final class NetSpeedService: NSObject, ObservableObject, CLLocationManagerDelega
             return
         }
         lastActivityUpdate = Date()
+        lastState = state
+        lastSubmittedKey = stateKey(state)
         isRunning = true
         statusMessage = keepAlive
             ? "已启动，后台保活已开启（定位 + 静音）：切到后台灵动岛仍会更新。"
@@ -265,6 +306,8 @@ final class NetSpeedService: NSObject, ObservableObject, CLLocationManagerDelega
         let current = activity
         Task { await current?.end(nil, dismissalPolicy: .immediate) }
         activity = nil
+        lastState = nil
+        lastSubmittedKey = ""
         isRunning = false
         statusMessage = "已停止"
     }
@@ -505,12 +548,7 @@ final class NetSpeedService: NSObject, ObservableObject, CLLocationManagerDelega
         let compact = humanCompact(Double(shownDown))
         lastSubmittedCompact = compact
 
-        // 每个 tick 都提交一次（后台 tick 本身已是 2 秒一次），不做时间门槛跳过，避免边界抖动丢更新
-        lastActivityUpdate = now
-        updateCount += 1
-        lastUpdateAt = now
-        if isBackground { bgSubmitCount += 1 }
-        let submitAt = now
+        // 与上次提交内容完全一致时不调用 update，节省灵动岛后台更新额度
         let state = NetSpeedAttributes.ContentState(
             down: human(Double(shownDown)),
             up: human(Double(shownUp)),
@@ -519,6 +557,21 @@ final class NetSpeedService: NSObject, ObservableObject, CLLocationManagerDelega
             iface: ifaceName,
             downCompact: compact
         )
+        lastState = state
+        let key = stateKey(state)
+        if key == lastSubmittedKey {
+            skipUpdateCount += 1
+            refreshDiagnostics()
+            return
+        }
+        lastSubmittedKey = key
+
+        // 内容有变化就提交一次（后台 tick 本身已是约 2 秒一次），不做时间门槛跳过，避免边界抖动丢更新
+        lastActivityUpdate = now
+        updateCount += 1
+        lastUpdateAt = now
+        if isBackground { bgSubmitCount += 1 }
+        let submitAt = now
         Task { [weak self] in
             guard let self, let activity = self.activity else { return }
             await activity.update(
@@ -583,6 +636,7 @@ final class NetSpeedService: NSObject, ObservableObject, CLLocationManagerDelega
         定位: 授权=\(authText) upd=\(locationUpdating) 次数=\(locationUpdatesCount) 后台定位=\(locationManager.allowsBackgroundLocationUpdates)
         \(bgInfo)
         后台提交=\(bgSubmitCount) 后台完成=\(bgDoneCount) 延迟=\(latencyText) 后台最大完成间隔=\(gapText)
+        额度节省: 跳过更新=\(skipUpdateCount) 重建活动=\(recreateCount)
         挂起次数=\(suspendCount) 自愈次数=\(selfHealCount)
         """
     }
