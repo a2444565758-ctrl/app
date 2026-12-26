@@ -4,6 +4,9 @@ import UIKit
 struct ContentView: View {
     @EnvironmentObject var service: NetSpeedService
 
+    // 诊断面板展开时才构建诊断文本，收起时避免每秒刷新主界面
+    @State private var diagExpanded = false
+
     var body: some View {
         ScrollView {
                 VStack(spacing: 20) {
@@ -31,7 +34,7 @@ struct ContentView: View {
                     )
                     .font(.subheadline)
 
-                    DisclosureGroup("诊断信息（可复制）") {
+                    DisclosureGroup("诊断信息（可复制）", isExpanded: $diagExpanded) {
                         Text(service.diagnosticText)
                             .font(.system(size: 10, design: .monospaced))
                             .foregroundStyle(.secondary)
@@ -44,6 +47,9 @@ struct ContentView: View {
                         .buttonStyle(.bordered)
                     }
                     .font(.subheadline)
+                    .onChange(of: diagExpanded) { _, expanded in
+                        service.setDiagnosticsVisible(expanded)
+                    }
 
                     Button(service.isRunning ? "停止监控" : "开始监控") {
                         if service.isRunning {
