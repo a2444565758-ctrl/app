@@ -34,6 +34,24 @@ struct ContentView: View {
                     )
                     .font(.subheadline)
 
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("后台刷新间隔（前台固定 1 秒）")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Picker(
+                            "后台刷新间隔",
+                            selection: Binding(
+                                get: { service.bgInterval },
+                                set: { service.setBgInterval($0) }
+                            )
+                        ) {
+                            Text("2 秒").tag(2.0)
+                            Text("5 秒").tag(5.0)
+                            Text("10 秒").tag(10.0)
+                        }
+                        .pickerStyle(.segmented)
+                    }
+
                     DisclosureGroup("诊断信息（可复制）", isExpanded: $diagExpanded) {
                         Button {
                             UIPasteboard.general.string = service.diagnosticText
