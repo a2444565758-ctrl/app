@@ -34,6 +34,15 @@ struct ContentView: View {
                     )
                     .font(.subheadline)
 
+                    Toggle(
+                        "双活动轮换（实验：每 6 分钟主/备切换，锁屏多一条空占位）",
+                        isOn: Binding(
+                            get: { service.dualActivity },
+                            set: { service.setDualActivity($0) }
+                        )
+                    )
+                    .font(.footnote)
+
                     VStack(alignment: .leading, spacing: 4) {
                         Text("后台刷新间隔（前台固定 1 秒）")
                             .font(.caption)
