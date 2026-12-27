@@ -55,6 +55,7 @@ struct ContentView: View {
                             )
                         ) {
                             Text("2 秒").tag(2.0)
+                            Text("3 秒").tag(3.0)
                             Text("5 秒").tag(5.0)
                             Text("10 秒").tag(10.0)
                         }
