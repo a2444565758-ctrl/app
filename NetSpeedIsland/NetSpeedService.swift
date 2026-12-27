@@ -763,7 +763,10 @@ final class NetSpeedService: NSObject, ObservableObject, CLLocationManagerDelega
     private func tick() {
         tickCount += 1
         let tickNow = Date()
-        if lastTickAt != .distantPast, tickNow.timeIntervalSince(lastTickAt) > 5.0 {
+        // 挂起判定阈值要大于当前采样间隔：前台 1s→5s，后台 2s→6s，10s→22s，避免把正常的长间隔误判成挂起
+        let expectedInterval = isBackground ? bgInterval : 1.0
+        let suspendThreshold = max(5.0, expectedInterval * 2.0 + 2.0)
+        if lastTickAt != .distantPast, tickNow.timeIntervalSince(lastTickAt) > suspendThreshold {
             suspendCount += 1
             recordEvent("挂起 \(String(format: "%.1f", tickNow.timeIntervalSince(lastTickAt)))秒")
         }
