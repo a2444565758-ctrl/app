@@ -13,6 +13,8 @@ final class NetSpeedService: NSObject, ObservableObject, CLLocationManagerDelega
     @Published var ifaceName: String = "—"
     @Published var isRunning: Bool = false
     @Published var keepAlive: Bool = false
+    // 后台提交间隔（秒），可调 2 / 5 / 10 做频率实验；前台固定 1 秒
+    @Published var bgInterval: Double = 2.0
     @Published var statusMessage: String = "尚未启动"
     @Published var diagnosticText: String = "尚未开始"
 
@@ -152,6 +154,9 @@ final class NetSpeedService: NSObject, ObservableObject, CLLocationManagerDelega
         // 后台保活默认开启，并记住用户上次的开关选择
         let savedKeepAlive = (UserDefaults.standard.object(forKey: "ns.keepAlive") as? Bool) ?? true
         keepAlive = savedKeepAlive
+        if let savedInterval = UserDefaults.standard.object(forKey: "ns.bgInterval") as? Double, savedInterval > 0 {
+            bgInterval = savedInterval
+        }
 
         // 定位保活初始化：低精度、仅维持后台运行
         locationManager.delegate = self
@@ -230,14 +235,14 @@ final class NetSpeedService: NSObject, ObservableObject, CLLocationManagerDelega
 
     @objc private func deviceWillLock() {
         DispatchQueue.main.async { [weak self] in
-            self?.appendLog("锁屏")
+            self?.recordEvent("锁屏")
             self?.refreshDiagnostics()
         }
     }
 
     @objc private func deviceDidUnlock() {
         DispatchQueue.main.async { [weak self] in
-            self?.appendLog("解锁")
+            self?.recordEvent("解锁")
             self?.refreshDiagnostics()
         }
     }
@@ -281,7 +286,7 @@ final class NetSpeedService: NSObject, ObservableObject, CLLocationManagerDelega
     }
 
     @objc private func powerStateDidChange() {
-        appendLog("低电量模式 = \(ProcessInfo.processInfo.isLowPowerModeEnabled ? "开" : "关")")
+        recordEvent("低电量模式 = \(ProcessInfo.processInfo.isLowPowerModeEnabled ? "开" : "关")")
         refreshDiagnostics()
     }
 
@@ -291,6 +296,29 @@ final class NetSpeedService: NSObject, ObservableObject, CLLocationManagerDelega
         let now = Date()
         logEntries.append(LogEntry(at: now, text: "\(logTimeFormatter.string(from: now)) \(text)"))
         pruneLog(now)
+    }
+
+    // 关键事件时间线：保留 2 小时 / 最多 120 条，不随 5 分钟明细滚掉（进后台/回前台/锁屏/解锁/低电量/重建/自愈/挂起…）
+    private var eventEntries: [LogEntry] = []
+    private let eventWindow: TimeInterval = 7200
+    private let eventMaxCount = 120
+
+    private func recordEvent(_ text: String) {
+        let now = Date()
+        appendLog(text)
+        eventEntries.append(LogEntry(at: now, text: "\(logTimeFormatter.string(from: now)) \(text)"))
+        pruneEvents(now)
+    }
+
+    private func pruneEvents(_ now: Date) {
+        if let firstValid = eventEntries.firstIndex(where: { now.timeIntervalSince($0.at) <= eventWindow }) {
+            if firstValid > 0 { eventEntries.removeFirst(firstValid) }
+        } else {
+            eventEntries.removeAll()
+        }
+        if eventEntries.count > eventMaxCount {
+            eventEntries.removeFirst(eventEntries.count - eventMaxCount)
+        }
     }
 
     private func pruneLog(_ now: Date) {
@@ -316,7 +344,7 @@ final class NetSpeedService: NSObject, ObservableObject, CLLocationManagerDelega
         guard !orphans.isEmpty else { return }
         orphanCleanupCount += orphans.count
         let ids = orphans.map { String($0.id.prefix(4)) }.joined(separator: ",")
-        appendLog("清理遗留活动 \(orphans.count) 个(\(reason)): \(ids)")
+        recordEvent("清理遗留活动 \(orphans.count) 个(\(reason)): \(ids)")
         for a in orphans {
             Task { await a.end(nil, dismissalPolicy: .immediate) }
         }
@@ -326,7 +354,7 @@ final class NetSpeedService: NSObject, ObservableObject, CLLocationManagerDelega
         stopSilentAudio()
         if startSilentAudio() {
             selfHealCount += 1
-            appendLog("自愈: 音频重启(\(reason)) #\(selfHealCount)")
+            recordEvent("自愈: 音频重启(\(reason)) #\(selfHealCount)")
         }
     }
 
@@ -372,7 +400,7 @@ final class NetSpeedService: NSObject, ObservableObject, CLLocationManagerDelega
         if keepAlive { startLocationKeepAlive() }
         if isRunning { scheduleTimer() }
         if isDirty { saveStats() }
-        appendLog("进入后台")
+        recordEvent("进入后台")
         refreshDiagnostics()
     }
 
@@ -382,7 +410,7 @@ final class NetSpeedService: NSObject, ObservableObject, CLLocationManagerDelega
             lastBgSeconds = Date().timeIntervalSince(entered)
             bgEnteredAt = nil
             returnedFromBackground = true
-            appendLog("回前台 (后台停留 \(String(format: "%.1f", lastBgSeconds)) 秒, 后台tick=\(bgTicks))")
+            recordEvent("回前台 (后台停留 \(String(format: "%.1f", lastBgSeconds)) 秒, 后台tick=\(bgTicks))")
         }
         isBackground = false
         if keepAlive {
@@ -392,7 +420,7 @@ final class NetSpeedService: NSObject, ObservableObject, CLLocationManagerDelega
             if !locationUpdating {
                 startLocationKeepAlive()
                 selfHealCount += 1
-                appendLog("自愈: 定位重启(回前台) #\(selfHealCount)")
+                recordEvent("自愈: 定位重启(回前台) #\(selfHealCount)")
             }
         }
         // 仅从真实后台返回且停留足够久时重建（下拉通知中心/控制中心只是临时 inactive；短暂切换不重建）
@@ -424,11 +452,11 @@ final class NetSpeedService: NSObject, ObservableObject, CLLocationManagerDelega
             lastSubmittedKey = stateKey(state)
             lastActivityUpdate = Date()
             recreateCount += 1
-            appendLog("重建活动 #\(recreateCount) 活动=\(String(fresh.id.prefix(4)))")
+            recordEvent("重建活动 #\(recreateCount) 活动=\(String(fresh.id.prefix(4)))")
             if let old { Task { await old.end(nil, dismissalPolicy: .immediate) } }
         } catch {
             statusMessage = "重建实时活动失败：\(error.localizedDescription)"
-            appendLog("重建活动失败: \(error.localizedDescription)")
+            recordEvent("重建活动失败: \(error.localizedDescription)")
         }
     }
 
@@ -467,7 +495,7 @@ final class NetSpeedService: NSObject, ObservableObject, CLLocationManagerDelega
         lastState = state
         lastSubmittedKey = stateKey(state)
         isRunning = true
-        appendLog("开始监控 (保活=\(keepAlive), 活动=\(activity.map { String($0.id.prefix(4)) } ?? "-"))")
+        recordEvent("开始监控 (保活=\(keepAlive), 活动=\(activity.map { String($0.id.prefix(4)) } ?? "-"))")
         statusMessage = keepAlive
             ? "已启动，后台保活已开启（定位 + 静音）：切到后台灵动岛仍会更新。"
             : "已启动，但后台保活未开启：切到后台后灵动岛会停更，可在上方打开开关。"
@@ -487,14 +515,23 @@ final class NetSpeedService: NSObject, ObservableObject, CLLocationManagerDelega
         lastState = nil
         lastSubmittedKey = ""
         isRunning = false
-        appendLog("停止监控")
+        recordEvent("停止监控")
         statusMessage = "已停止"
+    }
+
+    func setBgInterval(_ seconds: Double) {
+        guard seconds != bgInterval else { return }
+        bgInterval = seconds
+        UserDefaults.standard.set(seconds, forKey: "ns.bgInterval")
+        recordEvent("后台刷新间隔 = \(Int(seconds)) 秒")
+        if isRunning && isBackground { scheduleTimer() }
+        refreshDiagnostics()
     }
 
     func setKeepAlive(_ enabled: Bool) {
         keepAlive = enabled
         UserDefaults.standard.set(enabled, forKey: "ns.keepAlive")
-        appendLog("保活开关 = \(enabled ? "开" : "关")")
+        recordEvent("保活开关 = \(enabled ? "开" : "关")")
         if enabled {
             if startSilentAudio() {
                 statusMessage = "后台保活已开启：定位 + 静音保活，切到后台仍会更新。"
@@ -580,7 +617,7 @@ final class NetSpeedService: NSObject, ObservableObject, CLLocationManagerDelega
         // 用户拒绝授权由授权回调处理；其他失败（定位暂不可用等）标记后由 tick 自愈重试
         if ns.domain == kCLErrorDomain && ns.code == CLError.denied.rawValue { return }
         locationUpdating = false
-        appendLog("定位失败: \(ns.domain) code=\(ns.code)")
+        recordEvent("定位失败: \(ns.domain) code=\(ns.code)")
         refreshDiagnostics()
     }
 
@@ -644,7 +681,7 @@ final class NetSpeedService: NSObject, ObservableObject, CLLocationManagerDelega
 
     private func scheduleTimer() {
         timer?.invalidate()
-        let interval: TimeInterval = isBackground ? 2.0 : 1.0
+        let interval: TimeInterval = isBackground ? bgInterval : 1.0
         timer = Timer.scheduledTimer(withTimeInterval: interval, repeats: true) { [weak self] _ in
             self?.tick()
         }
@@ -655,7 +692,7 @@ final class NetSpeedService: NSObject, ObservableObject, CLLocationManagerDelega
         let tickNow = Date()
         if lastTickAt != .distantPast, tickNow.timeIntervalSince(lastTickAt) > 5.0 {
             suspendCount += 1
-            appendLog("挂起 \(String(format: "%.1f", tickNow.timeIntervalSince(lastTickAt)))秒")
+            recordEvent("挂起 \(String(format: "%.1f", tickNow.timeIntervalSince(lastTickAt)))秒")
         }
         lastTickAt = tickNow
         if isBackground {
@@ -671,7 +708,7 @@ final class NetSpeedService: NSObject, ObservableObject, CLLocationManagerDelega
             if !locationUpdating {
                 startLocationKeepAlive()
                 selfHealCount += 1
-                appendLog("自愈: 定位重启(tick) #\(selfHealCount)")
+                recordEvent("自愈: 定位重启(tick) #\(selfHealCount)")
             }
         }
 
@@ -830,7 +867,7 @@ final class NetSpeedService: NSObject, ObservableObject, CLLocationManagerDelega
         case .background: appState = "后台"
         @unknown default: appState = "未知"
         }
-        let intervalText = isBackground ? "2.0" : "1.0"
+        let intervalText = String(format: "%.1f", isBackground ? bgInterval : 1.0)
         let bgInfo: String
         if let entered = bgEnteredAt {
             bgInfo = "后台累计 tick=\(bgTicks)  本次后台=\(String(format: "%.1f", max(0, now.timeIntervalSince(entered)))) 秒"
@@ -853,6 +890,8 @@ final class NetSpeedService: NSObject, ObservableObject, CLLocationManagerDelega
         let detailTotal = logEntries.count
         let detailShown = min(detailTotal, detailDisplayCount)
         let logText = logEntries.suffix(detailDisplayCount).reversed().map { $0.text }.joined(separator: "\n")
+        pruneEvents(now)
+        let eventText = eventEntries.isEmpty ? "（无）" : eventEntries.reversed().map { $0.text }.joined(separator: "\n")
         let aid = activity.map { String($0.id.prefix(4)) } ?? "-"
         diagnosticText = """
         tick=\(tickCount)  update=\(updateCount)  上次更新=\(age)
@@ -865,6 +904,8 @@ final class NetSpeedService: NSObject, ObservableObject, CLLocationManagerDelega
         后台提交=\(bgSubmitCount) 后台完成=\(bgDoneCount) 延迟=\(latencyText) 后台最大完成间隔=\(gapText)
         额度节省: 跳过更新=\(skipUpdateCount) 重建活动=\(recreateCount) 清理遗留=\(orphanCleanupCount)
         挂起次数=\(suspendCount) 自愈次数=\(selfHealCount)
+        ——— 关键事件（保留2小时，新→旧）———
+        \(eventText)
         ——— 慢提交记录（单次≥3秒，新→旧）———
         \(slowText)
         ——— 后台摘要（每30秒一条，新→旧，保留2小时）———
