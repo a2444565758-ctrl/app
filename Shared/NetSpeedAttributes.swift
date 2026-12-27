@@ -12,4 +12,6 @@ struct NetSpeedAttributes: ActivityAttributes {
     }
 
     var title: String = "网速"
+    /// 双活动轮换实验里用来标记"备用"活动：锁屏只显示一条空占位，灵动岛照常显示
+    var isBackup: Bool? = nil
 }
