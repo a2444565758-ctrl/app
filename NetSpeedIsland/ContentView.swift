@@ -35,16 +35,20 @@ struct ContentView: View {
                     .font(.subheadline)
 
                     DisclosureGroup("诊断信息（可复制）", isExpanded: $diagExpanded) {
+                        Button {
+                            UIPasteboard.general.string = service.diagnosticText
+                        } label: {
+                            Label("复制诊断信息", systemImage: "doc.on.doc")
+                        }
+                        .font(.caption)
+                        .buttonStyle(.borderedProminent)
+                        .padding(.bottom, 4)
+
                         Text(service.diagnosticText)
                             .font(.system(size: 10, design: .monospaced))
                             .foregroundStyle(.secondary)
                             .textSelection(.enabled)
                             .frame(maxWidth: .infinity, alignment: .leading)
-                        Button("复制诊断信息") {
-                            UIPasteboard.general.string = service.diagnosticText
-                        }
-                        .font(.caption)
-                        .buttonStyle(.bordered)
                     }
                     .font(.subheadline)
                     .onChange(of: diagExpanded) { _, expanded in
