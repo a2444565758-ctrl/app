@@ -41,11 +41,26 @@ final class NetSpeedService: NSObject, ObservableObject, CLLocationManagerDelega
     private var logEntries: [LogEntry] = []
     private let logWindow: TimeInterval = 300
     private let logMaxCount = 700
+    private let detailDisplayCount = 80
     private lazy var logTimeFormatter: DateFormatter = {
         let f = DateFormatter()
         f.dateFormat = "HH:mm:ss"
         return f
     }()
+
+    // 慢提交记录：单次 update 完成耗时 ≥ 3 秒（系统限流信号），永久保留最近 12 条
+    private var slowEntries: [String] = []
+    private let slowThresholdMs: Double = 3000
+    private let slowMaxCount = 12
+
+    // 后台摘要：每 30 秒一条，保留 2 小时（240 条），长后台也能看时间线
+    private var digestEntries: [LogEntry] = []
+    private let digestInterval: TimeInterval = 30
+    private let digestMaxCount = 240
+    private var lastDigestAt: Date = .distantPast
+    private var digestSubmits = 0
+    private var digestSkips = 0
+    private var digestMaxLatencyMs: Double = 0
 
     // 额度节省：灵动岛要显示的内容完全没变时不提交 update；回前台时重建活动刷新系统配额
     private var lastSubmittedKey: String = ""
@@ -197,6 +212,72 @@ final class NetSpeedService: NSObject, ObservableObject, CLLocationManagerDelega
             name: .NSProcessInfoPowerStateDidChange,
             object: nil
         )
+
+        // 锁屏 / 解锁事件记入日志（判断卡顿是否与熄屏锁定相关）
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(deviceWillLock),
+            name: UIApplication.protectedDataWillBecomeUnavailableNotification,
+            object: nil
+        )
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(deviceDidUnlock),
+            name: UIApplication.protectedDataDidBecomeAvailableNotification,
+            object: nil
+        )
+    }
+
+    @objc private func deviceWillLock() {
+        DispatchQueue.main.async { [weak self] in
+            self?.appendLog("锁屏")
+            self?.refreshDiagnostics()
+        }
+    }
+
+    @objc private func deviceDidUnlock() {
+        DispatchQueue.main.async { [weak self] in
+            self?.appendLog("解锁")
+            self?.refreshDiagnostics()
+        }
+    }
+
+    private func clock(_ date: Date) -> String {
+        logTimeFormatter.string(from: date)
+    }
+
+    private func appendSlow(_ line: String) {
+        slowEntries.append(line)
+        if slowEntries.count > slowMaxCount {
+            slowEntries.removeFirst(slowEntries.count - slowMaxCount)
+        }
+    }
+
+    // 后台摘要：每 30 秒汇总一次上一时段的提交/跳过/最慢延迟
+    private func digestTick(_ now: Date) {
+        guard lastDigestAt != .distantPast else {
+            lastDigestAt = now
+            return
+        }
+        guard now.timeIntervalSince(lastDigestAt) >= digestInterval else { return }
+        let elapsed = bgEnteredAt.map { now.timeIntervalSince($0) } ?? 0
+        let slowText: String
+        if digestMaxLatencyMs >= 1000 {
+            slowText = String(format: "最慢%.1fs", digestMaxLatencyMs / 1000)
+        } else {
+            slowText = String(format: "最慢%.0fms", digestMaxLatencyMs)
+        }
+        let lp = ProcessInfo.processInfo.isLowPowerModeEnabled ? " 低电量开" : ""
+        let aid = activity.map { String($0.id.prefix(4)) } ?? "-"
+        let line = "\(clock(now)) 后台+\(String(format: "%.1f", elapsed / 60))分 提交+\(digestSubmits) 跳过+\(digestSkips) \(slowText)\(lp) 活动=\(aid)"
+        digestEntries.append(LogEntry(at: now, text: line))
+        if digestEntries.count > digestMaxCount {
+            digestEntries.removeFirst(digestEntries.count - digestMaxCount)
+        }
+        digestSubmits = 0
+        digestSkips = 0
+        digestMaxLatencyMs = 0
+        lastDigestAt = now
     }
 
     @objc private func powerStateDidChange() {
@@ -234,7 +315,8 @@ final class NetSpeedService: NSObject, ObservableObject, CLLocationManagerDelega
         let orphans = existing.filter { $0.id != keepingID }
         guard !orphans.isEmpty else { return }
         orphanCleanupCount += orphans.count
-        appendLog("清理遗留活动 \(orphans.count) 个(\(reason))")
+        let ids = orphans.map { String($0.id.prefix(4)) }.joined(separator: ",")
+        appendLog("清理遗留活动 \(orphans.count) 个(\(reason)): \(ids)")
         for a in orphans {
             Task { await a.end(nil, dismissalPolicy: .immediate) }
         }
@@ -282,6 +364,11 @@ final class NetSpeedService: NSObject, ObservableObject, CLLocationManagerDelega
         bgEnteredAt = Date()
         lastBgDoneAt = nil
         maxBgDoneGap = 0
+        // 后台摘要从进入后台重新起表
+        lastDigestAt = Date()
+        digestSubmits = 0
+        digestSkips = 0
+        digestMaxLatencyMs = 0
         if keepAlive { startLocationKeepAlive() }
         if isRunning { scheduleTimer() }
         if isDirty { saveStats() }
@@ -337,7 +424,7 @@ final class NetSpeedService: NSObject, ObservableObject, CLLocationManagerDelega
             lastSubmittedKey = stateKey(state)
             lastActivityUpdate = Date()
             recreateCount += 1
-            appendLog("重建活动 #\(recreateCount)")
+            appendLog("重建活动 #\(recreateCount) 活动=\(String(fresh.id.prefix(4)))")
             if let old { Task { await old.end(nil, dismissalPolicy: .immediate) } }
         } catch {
             statusMessage = "重建实时活动失败：\(error.localizedDescription)"
@@ -380,7 +467,7 @@ final class NetSpeedService: NSObject, ObservableObject, CLLocationManagerDelega
         lastState = state
         lastSubmittedKey = stateKey(state)
         isRunning = true
-        appendLog("开始监控 (保活=\(keepAlive))")
+        appendLog("开始监控 (保活=\(keepAlive), 活动=\(activity.map { String($0.id.prefix(4)) } ?? "-"))")
         statusMessage = keepAlive
             ? "已启动，后台保活已开启（定位 + 静音）：切到后台灵动岛仍会更新。"
             : "已启动，但后台保活未开启：切到后台后灵动岛会停更，可在上方打开开关。"
@@ -571,7 +658,10 @@ final class NetSpeedService: NSObject, ObservableObject, CLLocationManagerDelega
             appendLog("挂起 \(String(format: "%.1f", tickNow.timeIntervalSince(lastTickAt)))秒")
         }
         lastTickAt = tickNow
-        if isBackground { bgTicks += 1 }
+        if isBackground {
+            bgTicks += 1
+            digestTick(tickNow)
+        }
 
         // 保活自愈：音频停止或定位停止时立刻重建
         if keepAlive {
@@ -660,6 +750,7 @@ final class NetSpeedService: NSObject, ObservableObject, CLLocationManagerDelega
         let tag = isBackground ? "后" : "前"
         if key == lastSubmittedKey {
             skipUpdateCount += 1
+            if isBackground { digestSkips += 1 }
             appendLog("\(tag) 跳过 \(compact)")
             refreshDiagnostics()
             return
@@ -670,7 +761,10 @@ final class NetSpeedService: NSObject, ObservableObject, CLLocationManagerDelega
         lastActivityUpdate = now
         updateCount += 1
         lastUpdateAt = now
-        if isBackground { bgSubmitCount += 1 }
+        if isBackground {
+            bgSubmitCount += 1
+            digestSubmits += 1
+        }
         appendLog("\(tag) 提交 \(compact)")
         let submitAt = now
         let relevance = activeRelevanceScore
@@ -685,10 +779,26 @@ final class NetSpeedService: NSObject, ObservableObject, CLLocationManagerDelega
             )
             let doneAt = Date()
             let latencyMs = doneAt.timeIntervalSince(submitAt) * 1000
+            let isBgAtDone = (tag == "后")
             DispatchQueue.main.async {
                 self.appendLog("\(tag) 完成 \(state.downCompact) \(Int(latencyMs))ms")
                 self.lastUpdateLatencyMs = latencyMs
-                if self.isBackground {
+                if isBgAtDone {
+                    self.digestMaxLatencyMs = max(self.digestMaxLatencyMs, latencyMs)
+                }
+                // 慢提交：单次 update 耗时 ≥ 3 秒，说明系统在限流/排队，永久记录
+                if latencyMs >= self.slowThresholdMs {
+                    let elapsedPart: String
+                    if let entered = self.bgEnteredAt {
+                        elapsedPart = String(format: "后台+%.0fs", doneAt.timeIntervalSince(entered))
+                    } else {
+                        elapsedPart = "前台"
+                    }
+                    let lp = ProcessInfo.processInfo.isLowPowerModeEnabled ? "低电量=开" : "低电量=关"
+                    let aid = String(activity.id.prefix(4))
+                    self.appendSlow("\(self.clock(doneAt)) \(tag) \(String(format: "%.1f", latencyMs / 1000))s \(elapsedPart) \(lp) 活动=\(aid)")
+                }
+                if isBgAtDone {
                     self.bgDoneCount += 1
                     if let last = self.lastBgDoneAt {
                         self.maxBgDoneGap = max(self.maxBgDoneGap, doneAt.timeIntervalSince(last))
@@ -720,7 +830,6 @@ final class NetSpeedService: NSObject, ObservableObject, CLLocationManagerDelega
         case .background: appState = "后台"
         @unknown default: appState = "未知"
         }
-        let session = AVAudioSession.sharedInstance()
         let intervalText = isBackground ? "2.0" : "1.0"
         let bgInfo: String
         if let entered = bgEnteredAt {
@@ -739,18 +848,28 @@ final class NetSpeedService: NSObject, ObservableObject, CLLocationManagerDelega
         }
         let latencyText = lastUpdateLatencyMs < 0 ? "无" : String(format: "%.0fms", lastUpdateLatencyMs)
         let gapText = String(format: "%.1f 秒", maxBgDoneGap)
-        let logText = logEntries.reversed().map { $0.text }.joined(separator: "\n")
+        let slowText = slowEntries.isEmpty ? "（无）" : slowEntries.reversed().joined(separator: "\n")
+        let digestText = digestEntries.isEmpty ? "（无）" : digestEntries.reversed().map { $0.text }.joined(separator: "\n")
+        let detailTotal = logEntries.count
+        let detailShown = min(detailTotal, detailDisplayCount)
+        let logText = logEntries.suffix(detailDisplayCount).reversed().map { $0.text }.joined(separator: "\n")
+        let aid = activity.map { String($0.id.prefix(4)) } ?? "-"
         diagnosticText = """
         tick=\(tickCount)  update=\(updateCount)  上次更新=\(age)
         最后提交 downCompact=\(lastSubmittedCompact)  采样间隔=\(intervalText)s
         状态=\(appState)  低电量=\(ProcessInfo.processInfo.isLowPowerModeEnabled ? "开" : "关")
-        保活开关=\(keepAlive)  音频: category=\(session.category.rawValue) active=\(audioPlayer?.isPlaying ?? false)
+        活动数=\(Activity<NetSpeedAttributes>.activities.count)  当前活动=\(aid)
+        保活开关=\(keepAlive)  音频: active=\(audioPlayer?.isPlaying ?? false)
         定位: 授权=\(authText) upd=\(locationUpdating) 次数=\(locationUpdatesCount) 后台定位=\(locationManager.allowsBackgroundLocationUpdates)
         \(bgInfo)
         后台提交=\(bgSubmitCount) 后台完成=\(bgDoneCount) 延迟=\(latencyText) 后台最大完成间隔=\(gapText)
         额度节省: 跳过更新=\(skipUpdateCount) 重建活动=\(recreateCount) 清理遗留=\(orphanCleanupCount)
         挂起次数=\(suspendCount) 自愈次数=\(selfHealCount)
-        ——— 最近5分钟日志（新→旧，共 \(logEntries.count) 条）———
+        ——— 慢提交记录（单次≥3秒，新→旧）———
+        \(slowText)
+        ——— 后台摘要（每30秒一条，新→旧，保留2小时）———
+        \(digestText)
+        ——— 最近5分钟明细（新→旧，显示 \(detailShown)/\(detailTotal) 条）———
         \(logText)
         """
     }
