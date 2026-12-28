@@ -16,8 +16,8 @@ final class NetSpeedService: NSObject, ObservableObject, CLLocationManagerDelega
     @Published var ifaceName: String = "—"
     @Published var isRunning: Bool = false
     @Published var keepAlive: Bool = false
-    // 后台提交间隔（秒），可调 2 / 5 / 10 做频率实验；前台固定 1 秒
-    @Published var bgInterval: Double = 2.0
+    // 后台提交间隔（秒），可调 2 / 3 / 5 / 10；默认 5 秒（2 秒档约 12 分钟后灵动岛会被系统降频变慢）
+    @Published var bgInterval: Double = 5.0
     @Published var statusMessage: String = "尚未启动"
     @Published var diagnosticText: String = "尚未开始"
 
@@ -75,14 +75,6 @@ final class NetSpeedService: NSObject, ObservableObject, CLLocationManagerDelega
     private var manualRebuildOK: Int = 0
     private var manualRebuildFail: Int = 0
     private var lastState: NetSpeedAttributes.ContentState?
-
-    // 双活动轮换（实验）：主/备两张活动轮流占灵动岛，测试能否重置"后台约 12 分钟"的展示窗口
-    @Published var dualActivity: Bool = false
-    private var backupActivity: Activity<NetSpeedAttributes>?
-    private var activeSlot: Int = 0          // 0=主活动 1=备用活动
-    private var rotationCount: Int = 0
-    private var lastRotationAt: Date = .distantPast
-    private let rotationInterval: TimeInterval = 360
 
     // 旧活动清理：强杀 App 后遗留的实时活动会留在灵动岛/锁屏，须在启动/开始时清掉
     private var orphanCleanupCount: Int = 0
@@ -171,7 +163,6 @@ final class NetSpeedService: NSObject, ObservableObject, CLLocationManagerDelega
         if let savedInterval = UserDefaults.standard.object(forKey: "ns.bgInterval") as? Double, savedInterval > 0 {
             bgInterval = savedInterval
         }
-        dualActivity = (UserDefaults.standard.object(forKey: "ns.dualActivity") as? Bool) ?? false
 
         // 定位保活初始化：低精度、仅维持后台运行
         locationManager.delegate = self
@@ -252,18 +243,23 @@ final class NetSpeedService: NSObject, ObservableObject, CLLocationManagerDelega
         )
     }
 
+    // 系统会连发两次锁屏/解锁通知，0.5 秒内的重复只记一条
+    private var lastLockEventAt: Date = .distantPast
+
+    private func recordLockEvent(_ text: String) {
+        let now = Date()
+        if now.timeIntervalSince(lastLockEventAt) < 0.5 { return }
+        lastLockEventAt = now
+        recordEvent(text)
+        refreshDiagnostics()
+    }
+
     @objc private func deviceWillLock() {
-        DispatchQueue.main.async { [weak self] in
-            self?.recordEvent("锁屏")
-            self?.refreshDiagnostics()
-        }
+        DispatchQueue.main.async { [weak self] in self?.recordLockEvent("锁屏") }
     }
 
     @objc private func deviceDidUnlock() {
-        DispatchQueue.main.async { [weak self] in
-            self?.recordEvent("解锁")
-            self?.refreshDiagnostics()
-        }
+        DispatchQueue.main.async { [weak self] in self?.recordLockEvent("解锁") }
     }
 
     private func clock(_ date: Date) -> String {
@@ -356,29 +352,6 @@ final class NetSpeedService: NSObject, ObservableObject, CLLocationManagerDelega
         if visible { refreshDiagnostics(force: true) }
     }
 
-    // 当前该给某张活动多少相关性分数：正在展示的那张 2.0，另一张 1.0（正展示的始终压过另一张）
-    private func relevance(for slot: Int) -> Double {
-        slot == activeSlot ? activeRelevanceScore : 1.0
-    }
-
-    // 结束后台期间的定时轮换：把"正在展示"的角色交给另一张活动
-    private func maybeRotate(_ now: Date) {
-        guard dualActivity, let primary = activity, let backup = backupActivity else { return }
-        guard lastRotationAt != .distantPast, now.timeIntervalSince(lastRotationAt) >= rotationInterval else { return }
-        activeSlot = 1 - activeSlot
-        rotationCount += 1
-        lastRotationAt = now
-        let shown = activeSlot == 0 ? primary : backup
-        recordEvent("轮换 → \(activeSlot == 0 ? "主" : "备用") #\(rotationCount) 活动=\(String(shown.id.prefix(4)))")
-        guard let state = lastState else { return }
-        let pScore = relevance(for: 0)
-        let bScore = relevance(for: 1)
-        Task {
-            await primary.update(.init(state: state, staleDate: nil, relevanceScore: pScore))
-            await backup.update(.init(state: state, staleDate: nil, relevanceScore: bScore))
-        }
-    }
-
     // 结束不属于本次监控的遗留实时活动（保留 keepingIDs 里的活动）
     private func cleanupOrphanActivities(keeping keepingIDs: Set<String>, reason: String) {
         let existing = Activity<NetSpeedAttributes>.activities
@@ -439,8 +412,6 @@ final class NetSpeedService: NSObject, ObservableObject, CLLocationManagerDelega
         digestSubmits = 0
         digestSkips = 0
         digestMaxLatencyMs = 0
-        // 轮换计时也从头算：进后台满 rotationInterval 才切第一张
-        lastRotationAt = Date()
         if keepAlive { startLocationKeepAlive() }
         if isRunning { scheduleTimer() }
         if isDirty { saveStats() }
@@ -475,43 +446,29 @@ final class NetSpeedService: NSObject, ObservableObject, CLLocationManagerDelega
         refreshDiagnostics()
     }
 
-    // 回到前台时重建实时活动：旧活动在后台可能已耗尽展示窗口，重建即回到刚开工的状态
+    // 回到前台 / 点刷新按钮时重建实时活动：旧活动在后台可能已耗尽展示窗口，重建即重新拿到刷新窗口
     private func recreateActivity() {
         guard isRunning else { return }
-        let oldPrimary = activity
-        let oldBackup = backupActivity
+        let old = activity
         let fallback = NetSpeedAttributes.ContentState(
             down: "0 B/s", up: "0 B/s", totalDown: "0 B", totalUp: "0 B",
             iface: ifaceName, downCompact: "0"
         )
         let state = lastState ?? fallback
-        // 先清掉任何不在本次跟踪中的遗留活动（只保留正在跟踪的两张），再建新、结束旧
-        cleanupOrphanActivities(keeping: Set([oldPrimary?.id, oldBackup?.id].compactMap { $0 }), reason: "重建前")
-        activeSlot = 0
+        // 先清掉任何不在本次跟踪中的遗留活动（只保留正在跟踪的这张），再建新、结束旧
+        cleanupOrphanActivities(keeping: Set([old?.id].compactMap { $0 }), reason: "重建前")
         do {
             let fresh = try Activity.request(
-                attributes: NetSpeedAttributes(isBackup: false),
-                content: .init(state: state, staleDate: nil, relevanceScore: relevance(for: 0)),
+                attributes: NetSpeedAttributes(),
+                content: .init(state: state, staleDate: nil, relevanceScore: activeRelevanceScore),
                 pushType: nil
             )
             activity = fresh
-            var newBackup: Activity<NetSpeedAttributes>?
-            if dualActivity {
-                newBackup = try? Activity.request(
-                    attributes: NetSpeedAttributes(isBackup: true),
-                    content: .init(state: state, staleDate: nil, relevanceScore: relevance(for: 1)),
-                    pushType: nil
-                )
-            }
-            backupActivity = newBackup
             lastSubmittedKey = stateKey(state)
             lastActivityUpdate = Date()
-            lastRotationAt = Date()
             recreateCount += 1
-            let bID = newBackup.map { String($0.id.prefix(4)) } ?? "-"
-            recordEvent("重建活动 #\(recreateCount) 主=\(String(fresh.id.prefix(4))) 备=\(bID)")
-            if let oldPrimary { Task { await oldPrimary.end(nil, dismissalPolicy: .immediate) } }
-            if let oldBackup { Task { await oldBackup.end(nil, dismissalPolicy: .immediate) } }
+            recordEvent("重建活动 #\(recreateCount) 活动=\(String(fresh.id.prefix(4)))")
+            if let old { Task { await old.end(nil, dismissalPolicy: .immediate) } }
         } catch {
             statusMessage = "重建实时活动失败：\(error.localizedDescription)"
             recordEvent("重建活动失败: \(error.localizedDescription)")
@@ -539,36 +496,25 @@ final class NetSpeedService: NSObject, ObservableObject, CLLocationManagerDelega
         )
         // 灵动岛上只允许存在本次的活动：请求前先清掉全部遗留活动
         cleanupOrphanActivities(keeping: [], reason: "开始监控")
-        activeSlot = 0
         do {
             activity = try Activity.request(
-                attributes: NetSpeedAttributes(isBackup: false),
-                content: .init(state: state, staleDate: nil, relevanceScore: relevance(for: 0)),
+                attributes: NetSpeedAttributes(),
+                content: .init(state: state, staleDate: nil, relevanceScore: activeRelevanceScore),
                 pushType: nil
             )
         } catch {
             statusMessage = "启动实时活动失败：\(error.localizedDescription)"
             return
         }
-        if dualActivity {
-            backupActivity = try? Activity.request(
-                attributes: NetSpeedAttributes(isBackup: true),
-                content: .init(state: state, staleDate: nil, relevanceScore: relevance(for: 1)),
-                pushType: nil
-            )
-        } else {
-            backupActivity = nil
-        }
         lastActivityUpdate = Date()
         lastState = state
         lastSubmittedKey = stateKey(state)
-        lastRotationAt = Date()
         isRunning = true
-        let backupID = backupActivity.map { String($0.id.prefix(4)) } ?? "-"
-        recordEvent("开始监控 (保活=\(keepAlive), 主=\(activity.map { String($0.id.prefix(4)) } ?? "-") 备=\(backupID), 双活动=\(dualActivity))")
+        recordEvent("开始监控 (保活=\(keepAlive), 活动=\(activity.map { String($0.id.prefix(4)) } ?? "-"), 后台档位=\(Int(bgInterval))秒)")
+        let intervalHint = "后台每 \(Int(bgInterval)) 秒更新，变慢可长按灵动岛→刷新"
         statusMessage = keepAlive
-            ? "已启动，后台保活已开启（定位 + 静音）：切到后台灵动岛仍会更新。"
-            : "已启动，但后台保活未开启：切到后台后灵动岛会停更，可在上方打开开关。"
+            ? "已启动（保活开）：\(intervalHint)。"
+            : "已启动（保活关，切后台会停更）：\(intervalHint)。"
         refreshDiagnostics()
         scheduleTimer()
     }
@@ -578,28 +524,15 @@ final class NetSpeedService: NSObject, ObservableObject, CLLocationManagerDelega
         timer = nil
         if isDirty { saveStats() }
         let current = activity
-        let backup = backupActivity
         Task { await current?.end(nil, dismissalPolicy: .immediate) }
-        Task { await backup?.end(nil, dismissalPolicy: .immediate) }
         activity = nil
-        backupActivity = nil
-        // 结束本次活动后，顺带把不属于它们的遗留活动也清掉
-        cleanupOrphanActivities(keeping: Set([current?.id, backup?.id].compactMap { $0 }), reason: "停止监控")
+        // 结束本次活动后，顺带把不属于它的遗留活动也清掉
+        cleanupOrphanActivities(keeping: Set([current?.id].compactMap { $0 }), reason: "停止监控")
         lastState = nil
         lastSubmittedKey = ""
         isRunning = false
         recordEvent("停止监控")
         statusMessage = "已停止"
-    }
-
-    // 双活动轮换开关：开着监控时切换会立即重建，让主/备两张活动按新设置生效
-    func setDualActivity(_ enabled: Bool) {
-        guard enabled != dualActivity else { return }
-        dualActivity = enabled
-        UserDefaults.standard.set(enabled, forKey: "ns.dualActivity")
-        recordEvent("双活动轮换 = \(enabled ? "开" : "关")")
-        if isRunning && !isBackground { recreateActivity() }
-        refreshDiagnostics()
     }
 
     func setBgInterval(_ seconds: Double) {
@@ -784,8 +717,6 @@ final class NetSpeedService: NSObject, ObservableObject, CLLocationManagerDelega
         if isBackground {
             bgTicks += 1
             digestTick(tickNow)
-            // 双活动实验：后台期间定时翻转主/备角色的相关性分数
-            maybeRotate(tickNow)
         }
 
         // 保活自愈：音频停止或定位停止时立刻重建
@@ -892,9 +823,6 @@ final class NetSpeedService: NSObject, ObservableObject, CLLocationManagerDelega
         }
         appendLog("\(tag) 提交 \(compact)")
         let submitAt = now
-        let primaryScore = relevance(for: 0)
-        let backupScore = relevance(for: 1)
-        let backupRef = backupActivity
         Task { [weak self] in
             guard let self else { return }
             guard let primary = self.activity else {
@@ -902,14 +830,8 @@ final class NetSpeedService: NSObject, ObservableObject, CLLocationManagerDelega
                 return
             }
             await primary.update(
-                .init(state: state, staleDate: nil, relevanceScore: primaryScore)
+                .init(state: state, staleDate: nil, relevanceScore: self.activeRelevanceScore)
             )
-            // 双活动实验：备用活动同步喂同样的内容，切过去时立刻是新的
-            if let backupRef {
-                await backupRef.update(
-                    .init(state: state, staleDate: nil, relevanceScore: backupScore)
-                )
-            }
             let doneAt = Date()
             let latencyMs = doneAt.timeIntervalSince(submitAt) * 1000
             let isBgAtDone = (tag == "后")
@@ -1022,12 +944,11 @@ final class NetSpeedService: NSObject, ObservableObject, CLLocationManagerDelega
             // 进程被按钮冷启动唤醒、没有监控状态：直接新建一张最新活动，成功后再结束旧活动
             do {
                 let fresh = try Activity.request(
-                    attributes: NetSpeedAttributes(isBackup: false),
-                    content: .init(state: state, staleDate: nil, relevanceScore: 2.0),
+                    attributes: NetSpeedAttributes(),
+                    content: .init(state: state, staleDate: nil, relevanceScore: activeRelevanceScore),
                     pushType: nil
                 )
                 activity = fresh
-                backupActivity = nil
                 lastState = state
                 lastSubmittedKey = stateKey(state)
                 lastSubmittedCompact = compact
@@ -1052,17 +973,11 @@ final class NetSpeedService: NSObject, ObservableObject, CLLocationManagerDelega
         lastUpdateAt = Date()
         updateCount += 1
 
-        // 目标活动：优先本次监控跟踪的主/备活动；进程被按钮冷启动唤醒时没有跟踪对象，就更新现存活动
-        let targets: [Activity<NetSpeedAttributes>]
-        if let primary = activity {
-            targets = [primary] + (backupActivity.map { [$0] } ?? [])
-        } else {
-            targets = existing
-        }
+        // 目标活动：优先本次监控跟踪的活动；进程被按钮冷启动唤醒时没有跟踪对象，就更新现存活动
+        let targets: [Activity<NetSpeedAttributes>] = activity.map { [$0] } ?? existing
         let submitAt = Date()
-        for (index, act) in targets.enumerated() {
-            let score = index == 0 ? relevance(for: 0) : relevance(for: 1)
-            await act.update(.init(state: state, staleDate: nil, relevanceScore: score))
+        for act in targets {
+            await act.update(.init(state: state, staleDate: nil, relevanceScore: activeRelevanceScore))
         }
         let doneAt = Date()
         let latencyMs = doneAt.timeIntervalSince(submitAt) * 1000
@@ -1129,7 +1044,7 @@ final class NetSpeedService: NSObject, ObservableObject, CLLocationManagerDelega
         tick=\(tickCount)  update=\(updateCount)  上次更新=\(age)
         最后提交 downCompact=\(lastSubmittedCompact)  采样间隔=\(intervalText)s
         状态=\(appState)  低电量=\(ProcessInfo.processInfo.isLowPowerModeEnabled ? "开" : "关")
-        活动数=\(Activity<NetSpeedAttributes>.activities.count)  当前活动=\(aid) 备用=\(backupActivity.map { String($0.id.prefix(4)) } ?? "-") 双活动=\(dualActivity ? "开" : "关") 轮换=\(rotationCount)
+        活动数=\(Activity<NetSpeedAttributes>.activities.count)  当前活动=\(aid)
         保活开关=\(keepAlive)  音频: active=\(audioPlayer?.isPlaying ?? false)
         定位: 授权=\(authText) upd=\(locationUpdating) 次数=\(locationUpdatesCount) 后台定位=\(locationManager.allowsBackgroundLocationUpdates)
         \(bgInfo)
