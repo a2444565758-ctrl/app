@@ -96,6 +96,8 @@ struct ContentView: View {
         }
     }
 
+    // MARK: - 流量统计
+
     private var statsSection: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
@@ -107,58 +109,240 @@ struct ContentView: View {
                     .foregroundStyle(.secondary)
             }
 
-            HStack(spacing: 10) {
-                statCard(title: "今日", down: service.todayDown, up: service.todayUp)
-                statCard(title: "本月", down: service.monthDown, up: service.monthUp)
-            }
+            todayCard
+            monthCard
+            weekCard
+            monthsCard
 
-            Divider()
-
-            VStack(alignment: .leading, spacing: 6) {
-                Text("今日按网络")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                netRow(name: "Wi-Fi", down: service.todayWiFiDown, up: service.todayWiFiUp)
-                netRow(name: "蜂窝", down: service.todayCellDown, up: service.todayCellUp)
-            }
-
-            Text("按 App 分类：iOS 不越狱无法读取，仅能按网络区分")
+            Text("按 App 分类：iOS 不越狱无法读取，仅能按网络区分 · 每日保留 90 天、月份保留 24 个月")
                 .font(.caption2)
                 .foregroundStyle(.secondary)
         }
-        .padding(12)
-        .background(Color.secondary.opacity(0.08))
-        .cornerRadius(12)
     }
 
-    private func statCard(title: String, down: UInt64, up: UInt64) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(title)
-                .font(.caption)
-                .foregroundStyle(.secondary)
-            Text("↓ \(fmt(down))")
-                .font(.title3)
-                .monospacedDigit()
-            Text("↑ \(fmt(up))")
-                .font(.caption)
-                .foregroundStyle(.secondary)
+    private var todayCard: some View {
+        cardBox {
+            Text("今日")
+                .font(.subheadline.weight(.semibold))
+            totalRow(down: service.todayDown, up: service.todayUp)
+            netRow(icon: "wifi", color: .blue, name: "Wi-Fi",
+                   down: service.todayWiFiDown, up: service.todayWiFiUp)
+            netRow(icon: "antenna.radiowaves.left.and.right", color: .green, name: "蜂窝",
+                   down: service.todayCellDown, up: service.todayCellUp)
+        }
+    }
+
+    private var monthCard: some View {
+        let wifi = service.monthWiFiDown + service.monthWiFiUp
+        let cell = service.monthCellDown + service.monthCellUp
+        let total = wifi + cell
+        let days = UInt64(service.monthDayCount)
+        let avgDown = service.monthDown / days
+        let avgUp = service.monthUp / days
+        return cardBox {
+            HStack(alignment: .firstTextBaseline) {
+                Text("本月")
+                    .font(.subheadline.weight(.semibold))
+                Spacer()
+                Text("日均 ↓ \(fmt(avgDown))  ↑ \(fmt(avgUp))（按 \(days) 天）")
+                    .font(.caption)
+                    .monospacedDigit()
+                    .foregroundStyle(.secondary)
+            }
+            totalRow(down: service.monthDown, up: service.monthUp)
+            netRow(icon: "wifi", color: .blue, name: "Wi-Fi",
+                   down: service.monthWiFiDown, up: service.monthWiFiUp)
+            netRow(icon: "antenna.radiowaves.left.and.right", color: .green, name: "蜂窝",
+                   down: service.monthCellDown, up: service.monthCellUp)
+            ratioBar(wifi: wifi, cell: cell, total: total)
+        }
+    }
+
+    private var weekCard: some View {
+        let days = service.recentDays(7)
+        let maxDown = max(1, days.map { $0.totals.down }.max() ?? 0)
+        let sumDown = days.reduce(UInt64(0)) { $0 + $1.totals.down }
+        return cardBox {
+            HStack(alignment: .firstTextBaseline) {
+                Text("近 7 天")
+                    .font(.subheadline.weight(.semibold))
+                Spacer()
+                Text("下行合计 \(fmt(sumDown))")
+                    .font(.caption)
+                    .monospacedDigit()
+                    .foregroundStyle(.secondary)
+            }
+            HStack(alignment: .bottom, spacing: 6) {
+                ForEach(days) { day in
+                    VStack(spacing: 3) {
+                        Text(shortFmt(day.totals.down))
+                            .font(.system(size: 8))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.6)
+                            .frame(height: 10)
+                        GeometryReader { geo in
+                            VStack(spacing: 0) {
+                                Spacer(minLength: 0)
+                                RoundedRectangle(cornerRadius: 3, style: .continuous)
+                                    .fill(day.isToday ? Color.blue : Color.blue.opacity(0.4))
+                                    .frame(height: max(3, geo.size.height * CGFloat(Double(day.totals.down) / Double(maxDown))))
+                            }
+                        }
+                        .frame(height: 44)
+                        Text(day.label)
+                            .font(.system(size: 9, weight: day.isToday ? .semibold : .regular))
+                            .foregroundStyle(day.isToday ? Color.primary : Color.secondary)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.7)
+                    }
+                    .frame(maxWidth: .infinity)
+                }
+            }
+        }
+    }
+
+    private var monthsCard: some View {
+        let months = service.monthlyUsage
+        return cardBox {
+            Text("历史月份")
+                .font(.subheadline.weight(.semibold))
+            if months.isEmpty {
+                Text("暂无记录")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            } else {
+                ForEach(months) { m in
+                    if m.id != months.first?.id { Divider() }
+                    HStack(alignment: .center) {
+                        Text(m.label)
+                            .font(.footnote.weight(m.isCurrent ? .semibold : .regular))
+                        if m.isCurrent {
+                            Text("当前")
+                                .font(.system(size: 9, weight: .medium))
+                                .padding(.horizontal, 5)
+                                .padding(.vertical, 1)
+                                .background(Color.blue.opacity(0.14))
+                                .foregroundStyle(.blue)
+                                .clipShape(Capsule())
+                        }
+                        Spacer()
+                        VStack(alignment: .trailing, spacing: 2) {
+                            Text("↓ \(fmt(m.totals.down))")
+                                .font(.footnote)
+                                .monospacedDigit()
+                            Text("↑ \(fmt(m.totals.up))")
+                                .font(.caption2)
+                                .monospacedDigit()
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // MARK: - 统计小组件
+
+    private func cardBox<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            content()
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(10)
-        .background(Color.secondary.opacity(0.1))
-        .cornerRadius(8)
+        .padding(12)
+        .background(Color.secondary.opacity(0.09))
+        .cornerRadius(14)
     }
 
-    private func netRow(name: String, down: UInt64, up: UInt64) -> some View {
-        HStack {
-            Text(name)
-                .font(.subheadline)
-            Spacer()
-            Text("↓ \(fmt(down))  ↑ \(fmt(up))")
+    private func totalRow(down: UInt64, up: UInt64) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 14) {
+            HStack(alignment: .firstTextBaseline, spacing: 3) {
+                Image(systemName: "arrow.down")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(.blue)
+                Text(fmt(down))
+                    .font(.title3.weight(.semibold))
+                    .monospacedDigit()
+            }
+            HStack(alignment: .firstTextBaseline, spacing: 3) {
+                Image(systemName: "arrow.up")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(.orange)
+                Text(fmt(up))
+                    .font(.subheadline)
+                    .monospacedDigit()
+                    .foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 0)
+        }
+    }
+
+    private func netRow(icon: String, color: Color, name: String, down: UInt64, up: UInt64) -> some View {
+        HStack(spacing: 6) {
+            Image(systemName: icon)
                 .font(.caption)
+                .foregroundStyle(color)
+                .frame(width: 18, alignment: .center)
+            Text(name)
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+            Spacer()
+            Text("↓ \(fmt(down))")
+                .font(.footnote)
+                .monospacedDigit()
+            Text("↑ \(fmt(up))")
+                .font(.footnote)
                 .monospacedDigit()
                 .foregroundStyle(.secondary)
         }
+    }
+
+    private func ratioBar(wifi: UInt64, cell: UInt64, total: UInt64) -> some View {
+        VStack(alignment: .leading, spacing: 5) {
+            GeometryReader { geo in
+                ZStack(alignment: .leading) {
+                    Capsule()
+                        .fill(Color.secondary.opacity(0.16))
+                    if total > 0 {
+                        HStack(spacing: 1) {
+                            if wifi > 0 {
+                                Rectangle()
+                                    .fill(Color.blue)
+                                    .frame(width: max(2, geo.size.width * CGFloat(Double(wifi) / Double(total)) - (cell > 0 ? 1 : 0)))
+                            }
+                            if cell > 0 {
+                                Rectangle()
+                                    .fill(Color.green)
+                            }
+                        }
+                    }
+                }
+            }
+            .frame(height: 8)
+            .clipShape(Capsule())
+
+            HStack(spacing: 14) {
+                HStack(spacing: 4) {
+                    Circle().fill(Color.blue).frame(width: 6, height: 6)
+                    Text("Wi-Fi \(pct(wifi, total))")
+                }
+                HStack(spacing: 4) {
+                    Circle().fill(Color.green).frame(width: 6, height: 6)
+                    Text("蜂窝 \(pct(cell, total))")
+                }
+                Spacer(minLength: 0)
+            }
+            .font(.caption2)
+            .foregroundStyle(.secondary)
+        }
+        .padding(.top, 2)
+    }
+
+    // MARK: - 格式化
+
+    private func pct(_ v: UInt64, _ total: UInt64) -> String {
+        guard total > 0 else { return "0%" }
+        return "\(Int((Double(v) / Double(total) * 100).rounded()))%"
     }
 
     private func fmt(_ bytes: UInt64) -> String {
@@ -170,5 +354,17 @@ struct ContentView: View {
             return String(format: "%.1f MB", b / 1024 / 1024)
         }
         return String(format: "%.2f GB", b / 1024 / 1024 / 1024)
+    }
+
+    private func shortFmt(_ bytes: UInt64) -> String {
+        if bytes == 0 { return "0" }
+        let b = Double(bytes)
+        if b < 1024 * 1024 {
+            return String(format: "%.0fK", b / 1024)
+        }
+        if b < 1024 * 1024 * 1024 {
+            return String(format: "%.1fM", b / 1024 / 1024)
+        }
+        return String(format: "%.1fG", b / 1024 / 1024 / 1024)
     }
 }
