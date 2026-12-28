@@ -72,6 +72,8 @@ final class NetSpeedService: NSObject, ObservableObject, CLLocationManagerDelega
     private var skipUpdateCount: Int = 0
     private var recreateCount: Int = 0
     private var manualRefreshCount: Int = 0
+    private var manualRebuildOK: Int = 0
+    private var manualRebuildFail: Int = 0
     private var lastState: NetSpeedAttributes.ContentState?
 
     // 双活动轮换（实验）：主/备两张活动轮流占灵动岛，测试能否重置"后台约 12 分钟"的展示窗口
@@ -1000,6 +1002,50 @@ final class NetSpeedService: NSObject, ObservableObject, CLLocationManagerDelega
             iface: ifaceName,
             downCompact: compact
         )
+        // 首选：重建活动（LiveActivityIntent 允许在后台 Activity.request），重置灵动岛的刷新窗口
+        if isRunning {
+            lastState = state
+            let before = recreateCount
+            recreateActivity()
+            if recreateCount > before {
+                manualRebuildOK += 1
+                lastSubmittedCompact = compact
+                lastUpdateAt = Date()
+                let aid = activity.map { String($0.id.prefix(4)) } ?? "-"
+                appendLog("\(tag) 手动刷新 重建成功 主=\(aid)")
+                refreshDiagnostics()
+                return
+            }
+            manualRebuildFail += 1
+            appendLog("\(tag) 手动刷新 重建失败，回退更新")
+        } else {
+            // 进程被按钮冷启动唤醒、没有监控状态：直接新建一张最新活动，成功后再结束旧活动
+            do {
+                let fresh = try Activity.request(
+                    attributes: NetSpeedAttributes(isBackup: false),
+                    content: .init(state: state, staleDate: nil, relevanceScore: 2.0),
+                    pushType: nil
+                )
+                activity = fresh
+                backupActivity = nil
+                lastState = state
+                lastSubmittedKey = stateKey(state)
+                lastSubmittedCompact = compact
+                lastUpdateAt = Date()
+                manualRebuildOK += 1
+                recordEvent("按钮重建 成功 活动=\(String(fresh.id.prefix(4)))")
+                appendLog("\(tag) 手动刷新 重建成功 主=\(String(fresh.id.prefix(4)))")
+                for old in existing { await old.end(nil, dismissalPolicy: .immediate) }
+                refreshDiagnostics()
+                return
+            } catch {
+                manualRebuildFail += 1
+                recordEvent("按钮重建失败: \(error.localizedDescription)")
+                appendLog("\(tag) 手动刷新 重建失败，回退更新")
+            }
+        }
+
+        // 回退：只更新内容（不能解除降频，只能让数字跳一次）
         lastState = state
         lastSubmittedKey = stateKey(state)
         lastSubmittedCompact = compact
@@ -1088,7 +1134,7 @@ final class NetSpeedService: NSObject, ObservableObject, CLLocationManagerDelega
         定位: 授权=\(authText) upd=\(locationUpdating) 次数=\(locationUpdatesCount) 后台定位=\(locationManager.allowsBackgroundLocationUpdates)
         \(bgInfo)
         后台提交=\(bgSubmitCount) 后台完成=\(bgDoneCount) 延迟=\(latencyText) 后台最大完成间隔=\(gapText)
-        额度节省: 跳过更新=\(skipUpdateCount) 重建活动=\(recreateCount) 清理遗留=\(orphanCleanupCount) 手动刷新=\(manualRefreshCount)
+        额度节省: 跳过更新=\(skipUpdateCount) 重建活动=\(recreateCount) 清理遗留=\(orphanCleanupCount) 手动刷新=\(manualRefreshCount) 按钮重建=成功\(manualRebuildOK)/失败\(manualRebuildFail)
         挂起次数=\(suspendCount) 自愈次数=\(selfHealCount)
         ——— 关键事件（保留2小时，新→旧）———
         \(eventText)
