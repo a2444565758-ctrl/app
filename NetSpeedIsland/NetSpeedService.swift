@@ -8,6 +8,9 @@ import SwiftUI
 import UIKit
 
 final class NetSpeedService: NSObject, ObservableObject, CLLocationManagerDelegate {
+    /// 全局单例：界面与灵动岛「刷新」按钮的 App Intent 共用
+    static let shared = NetSpeedService()
+
     @Published var downText: String = "0 B/s"
     @Published var upText: String = "0 B/s"
     @Published var ifaceName: String = "—"
@@ -68,6 +71,7 @@ final class NetSpeedService: NSObject, ObservableObject, CLLocationManagerDelega
     private var lastSubmittedKey: String = ""
     private var skipUpdateCount: Int = 0
     private var recreateCount: Int = 0
+    private var manualRefreshCount: Int = 0
     private var lastState: NetSpeedAttributes.ContentState?
 
     // 双活动轮换（实验）：主/备两张活动轮流占灵动岛，测试能否重置"后台约 12 分钟"的展示窗口
@@ -175,13 +179,17 @@ final class NetSpeedService: NSObject, ObservableObject, CLLocationManagerDelega
         locationManager.pausesLocationUpdatesAutomatically = false
         locationManager.activityType = .other
 
-        if savedKeepAlive {
+        // 若进程是被灵动岛「刷新」按钮从后台唤醒的：不自动开保活，也不清理现有活动（正等着被刷新）
+        let launchedForIntent = IntentLaunchContext.launchedForRefreshIntent
+        if savedKeepAlive && !launchedForIntent {
             startSilentAudio()
             startLocationKeepAlive()
         }
 
         // 启动时清掉上次进程遗留的实时活动（强杀 App 后它不会自动消失）
-        cleanupOrphanActivities(keeping: [], reason: "启动")
+        if !launchedForIntent {
+            cleanupOrphanActivities(keeping: [], reason: "启动")
+        }
 
         // 优化1：监听前后台切换，动态调整采样间隔并在切后台时落盘
         NotificationCenter.default.addObserver(
@@ -935,6 +943,98 @@ final class NetSpeedService: NSObject, ObservableObject, CLLocationManagerDelega
         refreshDiagnostics()
     }
 
+    // MARK: - 灵动岛「刷新」按钮（App Intents 在后台唤醒进程执行）
+
+    /// 现场做一次约 1 秒的双点采样并立刻更新实时活动。
+    /// 不经过定时 tick、不动 lastWifi/lastCell 与今日/本月统计，避免重复计入流量。
+    @MainActor
+    func refreshFromButton() async {
+        let existing = Activity<NetSpeedAttributes>.activities
+        guard activity != nil || !existing.isEmpty else {
+            recordEvent("刷新按钮: 当前无活动")
+            refreshDiagnostics()
+            return
+        }
+        manualRefreshCount += 1
+        let tag = isBackground ? "后" : "前"
+        recordEvent("灵动岛刷新按钮 #\(manualRefreshCount)")
+        appendLog("\(tag) 手动刷新 开始")
+
+        let w0 = readCounters(interface: "en0")
+        let c0 = readCounters(interface: "pdp_ip0")
+        let t0 = Date()
+        try? await Task.sleep(nanoseconds: 1_000_000_000)
+        let w1 = readCounters(interface: "en0")
+        let c1 = readCounters(interface: "pdp_ip0")
+        let dt = max(Date().timeIntervalSince(t0), 0.1)
+
+        let wd = Double(delta(w1.0, w0.0)) / dt
+        let wu = Double(delta(w1.1, w0.1)) / dt
+        let cd = Double(delta(c1.0, c0.0)) / dt
+        let cu = Double(delta(c1.1, c0.1)) / dt
+        let down: Double
+        let up: Double
+        if ifaceName == "Wi-Fi" {
+            down = wd; up = wu
+        } else if ifaceName == "蜂窝" {
+            down = cd; up = cu
+        } else {
+            down = wd + cd; up = wu + cu
+        }
+
+        let totalD: UInt64
+        let totalU: UInt64
+        if isRunning && statsReady {
+            totalD = delta(w1.0, totalStartWifi.0) + delta(c1.0, totalStartCell.0)
+            totalU = delta(w1.1, totalStartWifi.1) + delta(c1.1, totalStartCell.1)
+        } else {
+            totalD = 0
+            totalU = 0
+        }
+        let compact = humanCompact(down)
+        let state = NetSpeedAttributes.ContentState(
+            down: human(down),
+            up: human(up),
+            totalDown: totalD == 0 ? "0 B" : human(Double(totalD)),
+            totalUp: totalU == 0 ? "0 B" : human(Double(totalU)),
+            iface: ifaceName,
+            downCompact: compact
+        )
+        lastState = state
+        lastSubmittedKey = stateKey(state)
+        lastSubmittedCompact = compact
+        lastUpdateAt = Date()
+        updateCount += 1
+
+        // 目标活动：优先本次监控跟踪的主/备活动；进程被按钮冷启动唤醒时没有跟踪对象，就更新现存活动
+        let targets: [Activity<NetSpeedAttributes>]
+        if let primary = activity {
+            targets = [primary] + (backupActivity.map { [$0] } ?? [])
+        } else {
+            targets = existing
+        }
+        let submitAt = Date()
+        for (index, act) in targets.enumerated() {
+            let score = index == 0 ? relevance(for: 0) : relevance(for: 1)
+            await act.update(.init(state: state, staleDate: nil, relevanceScore: score))
+        }
+        let doneAt = Date()
+        let latencyMs = doneAt.timeIntervalSince(submitAt) * 1000
+        lastUpdateLatencyMs = latencyMs
+        if latencyMs >= slowThresholdMs {
+            let elapsedPart: String
+            if let entered = bgEnteredAt {
+                elapsedPart = String(format: "后台+%.0fs", doneAt.timeIntervalSince(entered))
+            } else {
+                elapsedPart = "前台"
+            }
+            let lp = ProcessInfo.processInfo.isLowPowerModeEnabled ? "低电量=开" : "低电量=关"
+            appendSlow("\(clock(doneAt)) 手动 \(String(format: "%.1f", latencyMs / 1000))s \(elapsedPart) \(lp)")
+        }
+        appendLog("\(tag) 手动刷新 完成 \(compact) \(Int(latencyMs))ms")
+        refreshDiagnostics()
+    }
+
     func refreshDiagnostics(force: Bool = false) {
         let now = Date()
         pruneLog(now)
@@ -988,7 +1088,7 @@ final class NetSpeedService: NSObject, ObservableObject, CLLocationManagerDelega
         定位: 授权=\(authText) upd=\(locationUpdating) 次数=\(locationUpdatesCount) 后台定位=\(locationManager.allowsBackgroundLocationUpdates)
         \(bgInfo)
         后台提交=\(bgSubmitCount) 后台完成=\(bgDoneCount) 延迟=\(latencyText) 后台最大完成间隔=\(gapText)
-        额度节省: 跳过更新=\(skipUpdateCount) 重建活动=\(recreateCount) 清理遗留=\(orphanCleanupCount)
+        额度节省: 跳过更新=\(skipUpdateCount) 重建活动=\(recreateCount) 清理遗留=\(orphanCleanupCount) 手动刷新=\(manualRefreshCount)
         挂起次数=\(suspendCount) 自愈次数=\(selfHealCount)
         ——— 关键事件（保留2小时，新→旧）———
         \(eventText)
