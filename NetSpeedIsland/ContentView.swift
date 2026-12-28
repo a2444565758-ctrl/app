@@ -34,6 +34,26 @@ struct ContentView: View {
                     )
                     .font(.subheadline)
 
+                    Toggle(
+                        "画中画保活（悬浮小窗，实验）",
+                        isOn: Binding(
+                            get: { service.pipEnabled },
+                            set: { service.setPiPKeepAlive($0) }
+                        )
+                    )
+                    .font(.subheadline)
+
+                    if service.pipEnabled, let previewView = service.pipSourceView {
+                        VStack(alignment: .leading, spacing: 4) {
+                            PiPSourcePreview(view: previewView)
+                                .frame(width: 176, height: 44)
+                                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                            Text("上面是悬浮窗画面。离开 App 后它会以画中画出现，把它拖到屏幕边缘会收成一个可点开的小耳朵，不要点关闭；开着它时可关掉上面的「后台保活（定位 + 静音）」更省电。它与 B 站等画中画小窗互斥（同一时间只能有一个画中画）。")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+
                     VStack(alignment: .leading, spacing: 4) {
                         Text("后台刷新间隔（前台固定 1 秒）")
                             .font(.caption)
@@ -93,6 +113,9 @@ struct ContentView: View {
                         .multilineTextAlignment(.center)
                 }
             .padding()
+        }
+        .onAppear {
+            service.resumePiPIfNeeded()
         }
     }
 
