@@ -34,15 +34,6 @@ struct ContentView: View {
                     )
                     .font(.subheadline)
 
-                    Toggle(
-                        "双活动轮换（实验：每 6 分钟主/备切换，锁屏多一条空占位）",
-                        isOn: Binding(
-                            get: { service.dualActivity },
-                            set: { service.setDualActivity($0) }
-                        )
-                    )
-                    .font(.footnote)
-
                     VStack(alignment: .leading, spacing: 4) {
                         Text("后台刷新间隔（前台固定 1 秒）")
                             .font(.caption)
@@ -60,6 +51,9 @@ struct ContentView: View {
                             Text("10 秒").tag(10.0)
                         }
                         .pickerStyle(.segmented)
+                        Text("2 秒档约 12 分钟后灵动岛会变慢，可长按灵动岛→刷新 恢复；长期挂机建议 5 秒 / 10 秒。")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
                     }
 
                     DisclosureGroup("诊断信息（可复制）", isExpanded: $diagExpanded) {
