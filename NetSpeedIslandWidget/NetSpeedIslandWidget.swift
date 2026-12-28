@@ -1,4 +1,5 @@
 import ActivityKit
+import AppIntents
 import SwiftUI
 import WidgetKit
 
@@ -13,9 +14,13 @@ struct NetSpeedIslandWidget: Widget {
                     .padding(.vertical, 2)
             } else {
                 VStack(alignment: .leading, spacing: 8) {
-                    Text("灵动岛网速")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                    HStack {
+                        Text("灵动岛网速")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Spacer(minLength: 8)
+                        RefreshActivityButton()
+                    }
 
                     HStack(spacing: 16) {
                         Label(context.state.down, systemImage: "arrow.down")
@@ -46,9 +51,13 @@ struct NetSpeedIslandWidget: Widget {
                         .font(.caption2)
                 }
                 DynamicIslandExpandedRegion(.bottom) {
-                    Text("累计 ↓\(context.state.totalDown)  ↑\(context.state.totalUp)")
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
+                    HStack(spacing: 8) {
+                        Text("累计 ↓\(context.state.totalDown)  ↑\(context.state.totalUp)")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                        Spacer(minLength: 0)
+                        RefreshActivityButton()
+                    }
                 }
             } compactLeading: {
                 Image(systemName: "arrow.down")
@@ -63,6 +72,25 @@ struct NetSpeedIslandWidget: Widget {
                 Image(systemName: "arrow.up.arrow.down")
             }
         }
+    }
+}
+
+/// 灵动岛展开区 / 锁屏卡片上的「刷新」小按钮：
+/// 点一下由系统在后台唤醒 App 采样一次并更新灵动岛，不用打开 App
+private struct RefreshActivityButton: View {
+    var body: some View {
+        Button(intent: RefreshLiveActivityIntent()) {
+            HStack(spacing: 3) {
+                Image(systemName: "arrow.clockwise")
+                Text("刷新")
+            }
+            .font(.system(size: 10, weight: .semibold))
+            .foregroundStyle(.white)
+            .padding(.horizontal, 7)
+            .padding(.vertical, 3)
+            .background(Color.white.opacity(0.18), in: Capsule())
+        }
+        .buttonStyle(.plain)
     }
 }
 
