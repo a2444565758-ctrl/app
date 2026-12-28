@@ -1164,10 +1164,10 @@ final class NetSpeedService: NSObject, ObservableObject, CLLocationManagerDelega
         return f
     }()
 
-    private func dateKey(_ component: Calendar.Component) -> String {
+    private func dateKey(_ component: Calendar.Component, for date: Date = Date()) -> String {
         component == .day
-            ? Self.dayFormatter.string(from: Date())
-            : Self.monthFormatter.string(from: Date())
+            ? Self.dayFormatter.string(from: date)
+            : Self.monthFormatter.string(from: date)
     }
 
     private var currentTotals: TrafficTotals {
