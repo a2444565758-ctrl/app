@@ -51,15 +51,15 @@ struct NetSpeedIslandWidget: Widget {
                         RefreshActivityButton()
                     }
                 }
-            } compactLeading: {
-                Image(systemName: "arrow.down")
-                    .font(.caption2)
-            } compactTrailing: {
-                Text(context.state.downCompact.isEmpty ? context.state.down : context.state.downCompact)
-                    .font(.system(size: 10, weight: .medium).monospacedDigit())
+            }             compactLeading: {
+                // 只放小小的下行速率；右侧留空，让灵动岛整体更短，不挡运营商信号格
+                Text(context.state.downCompactPerSecond)
+                    .font(.system(size: 9, weight: .semibold).monospacedDigit())
+                    .foregroundStyle(Color(red: 0.36, green: 0.92, blue: 0.96))
                     .lineLimit(1)
                     .minimumScaleFactor(0.6)
-                    .frame(width: 32, alignment: .trailing)
+            } compactTrailing: {
+                EmptyView()
             } minimal: {
                 Image(systemName: "arrow.up.arrow.down")
             }
