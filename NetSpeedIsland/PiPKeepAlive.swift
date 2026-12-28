@@ -126,6 +126,11 @@ final class PiPKeepAliveController: NSObject {
         controller.startPictureInPicture()
     }
 
+    /// 切后台前调用：提前把音频会话设为 playback，保证系统自动弹出画中画时能正常启动
+    func prepareAudioForBackground() {
+        prepareAudioSession()
+    }
+
     /// 画中画要求音频会话为 playback；mixWithOthers 不打断用户正在听的音乐
     private func prepareAudioSession() {
         do {
