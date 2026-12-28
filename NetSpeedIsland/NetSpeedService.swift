@@ -54,9 +54,8 @@ final class NetSpeedService: NSObject, ObservableObject, CLLocationManagerDelega
     @Published var statusMessage: String = "尚未启动"
     @Published var diagnosticText: String = "尚未开始"
 
-    // 画中画保活的控制器与重试任务
+    // 画中画保活的控制器
     private var pipController: PiPKeepAliveController?
-    private var pipRestartWorkItem: DispatchWorkItem?
     private var pipPossible: Bool { pipController?.isPossible ?? false }
     private var pipActive: Bool { pipController?.isActive ?? false }
     private var pipFrames: Int { pipController?.frameCount ?? 0 }
@@ -472,6 +471,11 @@ final class NetSpeedService: NSObject, ObservableObject, CLLocationManagerDelega
         digestSkips = 0
         digestMaxLatencyMs = 0
         if keepAlive { startLocationKeepAlive() }
+        // 画中画保活：切后台前先喂一帧并备好音频会话，随后由系统按"自动开启画中画"自动弹出小窗
+        if pipEnabled, let pip = pipController {
+            pip.render(down: downText, up: upText)
+            pip.prepareAudioForBackground()
+        }
         if isRunning { scheduleTimer() }
         if isDirty { saveStats() }
         recordEvent("进入后台")
@@ -497,10 +501,9 @@ final class NetSpeedService: NSObject, ObservableObject, CLLocationManagerDelega
                 recordEvent("自愈: 定位重启(回前台) #\(selfHealCount)")
             }
         }
-        // 画中画保活：回前台时若小窗没在，重新拉起（此前可能被用户关闭或被系统收起）
-        if pipEnabled, let pip = pipController, !pip.isActive {
-            pip.render(down: downText, up: upText)
-            pip.requestStart()
+        // 画中画保活：回前台时如果小窗还在，主动收起来（避免和灵动岛抢展示位；正常系统打开 App 也会自动收起）
+        if pipEnabled, let pip = pipController, pip.isActive {
+            pip.stop()
         }
         // 仅从真实后台返回且停留足够久时重建（下拉通知中心/控制中心只是临时 inactive；短暂切换不重建）
         if isRunning && returnedFromBackground && lastBgSeconds >= minBackgroundForRecreate {
@@ -642,23 +645,12 @@ final class NetSpeedService: NSObject, ObservableObject, CLLocationManagerDelega
                 self?.refreshDiagnostics()
             }
         }
+        // 不在前台手动启动画中画：实测前台启动会被系统压掉灵动岛，改为只在进入后台时由系统自动弹出
         c.onStateChange = { [weak self] in
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.objectWillChange.send()
                 self.refreshDiagnostics()
-                // 前台时画中画被关掉（例如误点了小窗上的关闭）：1 秒后自动重新拉起；
-                // 用户主动关掉开关（pipEnabled 已为 false）或开启失败（lastError 非空）时不重试，避免死循环
-                if self.pipEnabled, let pip = self.pipController, !pip.isActive, pip.lastError.isEmpty,
-                   UIApplication.shared.applicationState == .active {
-                    self.pipRestartWorkItem?.cancel()
-                    let item = DispatchWorkItem { [weak self] in
-                        guard let self, self.pipEnabled, let pip = self.pipController, !pip.isActive, pip.lastError.isEmpty else { return }
-                        pip.requestStart()
-                    }
-                    self.pipRestartWorkItem = item
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.0, execute: item)
-                }
             }
         }
         c.setup()
@@ -667,7 +659,6 @@ final class NetSpeedService: NSObject, ObservableObject, CLLocationManagerDelega
 
     func setPiPKeepAlive(_ enabled: Bool) {
         guard enabled != pipEnabled else { return }
-        pipRestartWorkItem?.cancel()
         if enabled {
             guard PiPKeepAliveController.isSupported else {
                 statusMessage = "此设备不支持画中画，无法使用画中画保活。"
@@ -679,8 +670,8 @@ final class NetSpeedService: NSObject, ObservableObject, CLLocationManagerDelega
             UserDefaults.standard.set(true, forKey: "ns.pipKeepAlive")
             recordEvent("画中画保活 = 开")
             pipController?.render(down: downText, up: upText)
-            pipController?.requestStart()
-            statusMessage = "画中画保活已开启：出现悬浮小窗后，把它拖到屏幕边缘会收成小耳朵。开着它时可关掉「后台保活（定位 + 静音）」更省电。"
+            pipController?.prepareAudioForBackground()
+            statusMessage = "画中画保活已开启：切到后台时会自动弹出悬浮小窗，把它拖到屏幕边缘可收成小耳朵。开着它时可关掉「后台保活（定位 + 静音）」更省电。"
         } else {
             pipEnabled = false
             UserDefaults.standard.set(false, forKey: "ns.pipKeepAlive")
@@ -691,11 +682,10 @@ final class NetSpeedService: NSObject, ObservableObject, CLLocationManagerDelega
         refreshDiagnostics()
     }
 
-    /// 界面出现时调用：恢复上次保存的画中画开关
+    /// 界面出现时调用：恢复上次保存的画中画开关（只准备画面，不立即开画中画；切后台时由系统自动弹）
     func resumePiPIfNeeded() {
-        guard pipEnabled, let pip = pipController, !pip.isActive else { return }
+        guard pipEnabled, let pip = pipController else { return }
         pip.render(down: downText, up: upText)
-        pip.requestStart()
     }
 
     // MARK: - 后台定位保活（低精度，仅用于让进程在后台存活）
