@@ -47,11 +47,12 @@ struct ContentView: View {
                         ) {
                             Text("2 秒").tag(2.0)
                             Text("3 秒").tag(3.0)
+                            Text("4 秒").tag(4.0)
                             Text("5 秒").tag(5.0)
                             Text("10 秒").tag(10.0)
                         }
                         .pickerStyle(.segmented)
-                        Text("2 秒档约 12 分钟后灵动岛会变慢，可长按灵动岛→刷新 恢复；长期挂机建议 5 秒 / 10 秒。")
+                        Text("2 秒档约 12 分钟后灵动岛会变慢（3 秒更短），可长按灵动岛→刷新 恢复；长期挂机建议 4 秒以上。")
                             .font(.caption2)
                             .foregroundStyle(.secondary)
                     }
