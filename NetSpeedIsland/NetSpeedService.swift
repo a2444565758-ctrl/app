@@ -7,6 +7,37 @@ import Network
 import SwiftUI
 import UIKit
 
+/// 一段时间内按网络分开的流量合计
+struct TrafficTotals: Codable, Equatable {
+    var wDown: UInt64 = 0
+    var wUp: UInt64 = 0
+    var cDown: UInt64 = 0
+    var cUp: UInt64 = 0
+
+    var down: UInt64 { wDown + cDown }
+    var up: UInt64 { wUp + cUp }
+    var total: UInt64 { down + up }
+}
+
+/// 主页「近 7 天」柱子的一项
+struct DayUsage: Identifiable {
+    let key: String          // yyyy-MM-dd
+    let date: Date
+    let label: String        // 周一…周日 / 今天
+    let totals: TrafficTotals
+    let isToday: Bool
+    var id: String { key }
+}
+
+/// 主页「历史月份」列表的一项
+struct MonthUsage: Identifiable {
+    let key: String          // yyyy-MM
+    let label: String        // 2026年12月
+    let totals: TrafficTotals
+    let isCurrent: Bool
+    var id: String { key }
+}
+
 final class NetSpeedService: NSObject, ObservableObject, CLLocationManagerDelegate {
     /// 全局单例：界面与灵动岛「刷新」按钮的 App Intent 共用
     static let shared = NetSpeedService()
@@ -108,6 +139,13 @@ final class NetSpeedService: NSObject, ObservableObject, CLLocationManagerDelega
     var todayUp: UInt64 { todayWiFiUp + todayCellUp }
     var monthDown: UInt64 { monthWiFiDown + monthCellDown }
     var monthUp: UInt64 { monthWiFiUp + monthCellUp }
+
+    // 历史统计：每日保留 90 天、每月保留 24 个月（JSON 存在 UserDefaults）
+    // 当天/当月的实时值仍以 today*/month* 累加器为准，历史里只存已归档和最近一次落盘的值
+    private var dailyHistory: [String: TrafficTotals] = [:]
+    private var monthlyHistory: [String: TrafficTotals] = [:]
+    private let dailyHistoryLimit = 90
+    private let monthlyHistoryLimit = 24
 
     private var activity: Activity<NetSpeedAttributes>?
     private var timer: Timer?
@@ -1132,6 +1170,46 @@ final class NetSpeedService: NSObject, ObservableObject, CLLocationManagerDelega
             : Self.monthFormatter.string(from: Date())
     }
 
+    private var currentTotals: TrafficTotals {
+        TrafficTotals(wDown: todayWiFiDown, wUp: todayWiFiUp, cDown: todayCellDown, cUp: todayCellUp)
+    }
+    private var currentMonthTotals: TrafficTotals {
+        TrafficTotals(wDown: monthWiFiDown, wUp: monthWiFiUp, cDown: monthCellDown, cUp: monthCellUp)
+    }
+
+    // 历史字典读写（JSON 编码到 UserDefaults）
+    private func loadHistory() {
+        let d = UserDefaults.standard
+        let dec = JSONDecoder()
+        if let data = d.data(forKey: key("dailyHistory")),
+           let obj = try? dec.decode([String: TrafficTotals].self, from: data) {
+            dailyHistory = obj
+        }
+        if let data = d.data(forKey: key("monthlyHistory")),
+           let obj = try? dec.decode([String: TrafficTotals].self, from: data) {
+            monthlyHistory = obj
+        }
+    }
+
+    private func persistHistory() {
+        let d = UserDefaults.standard
+        let enc = JSONEncoder()
+        if let data = try? enc.encode(dailyHistory) { d.set(data, forKey: key("dailyHistory")) }
+        if let data = try? enc.encode(monthlyHistory) { d.set(data, forKey: key("monthlyHistory")) }
+    }
+
+    private func pruneDailyHistory() {
+        guard dailyHistory.count > dailyHistoryLimit else { return }
+        let keep = Set(dailyHistory.keys.sorted(by: >).prefix(dailyHistoryLimit))
+        dailyHistory = dailyHistory.filter { keep.contains($0.key) }
+    }
+
+    private func pruneMonthlyHistory() {
+        guard monthlyHistory.count > monthlyHistoryLimit else { return }
+        let keep = Set(monthlyHistory.keys.sorted(by: >).prefix(monthlyHistoryLimit))
+        monthlyHistory = monthlyHistory.filter { keep.contains($0.key) }
+    }
+
     private func resetToday() {
         todayWiFiDown = 0; todayWiFiUp = 0; todayCellDown = 0; todayCellUp = 0
     }
@@ -1144,20 +1222,48 @@ final class NetSpeedService: NSObject, ObservableObject, CLLocationManagerDelega
         let d = UserDefaults.standard
         let today = dateKey(.day)
         let month = dateKey(.month)
-        if d.string(forKey: key("day")) == today {
+        loadHistory()
+
+        let storedDay = d.string(forKey: key("day"))
+        if storedDay == today {
             todayWiFiDown = readU64(d, "twd"); todayWiFiUp = readU64(d, "twu")
             todayCellDown = readU64(d, "tcd"); todayCellUp = readU64(d, "tcu")
         } else {
-            d.set(today, forKey: key("day"))
+            // 上次落盘属于更早的一天：先归档到对应日期，再清零今天（同时把落盘值写 0，避免中途被杀导致明天重复计入）
+            if let old = storedDay, dailyHistory[old] == nil {
+                let archived = TrafficTotals(wDown: readU64(d, "twd"), wUp: readU64(d, "twu"),
+                                             cDown: readU64(d, "tcd"), cUp: readU64(d, "tcu"))
+                if archived.total > 0 { dailyHistory[old] = archived }
+            }
             resetToday()
+            d.set(today, forKey: key("day"))
+            writeU64(d, "twd", 0); writeU64(d, "twu", 0)
+            writeU64(d, "tcd", 0); writeU64(d, "tcu", 0)
         }
-        if d.string(forKey: key("month")) == month {
+
+        let storedMonth = d.string(forKey: key("month"))
+        if storedMonth == month {
             monthWiFiDown = readU64(d, "mwd"); monthWiFiUp = readU64(d, "mwu")
             monthCellDown = readU64(d, "mcd"); monthCellUp = readU64(d, "mcu")
         } else {
-            d.set(month, forKey: key("month"))
+            if let old = storedMonth, monthlyHistory[old] == nil {
+                let archived = TrafficTotals(wDown: readU64(d, "mwd"), wUp: readU64(d, "mwu"),
+                                             cDown: readU64(d, "mcd"), cUp: readU64(d, "mcu"))
+                if archived.total > 0 { monthlyHistory[old] = archived }
+            }
             resetMonth()
+            d.set(month, forKey: key("month"))
+            writeU64(d, "mwd", 0); writeU64(d, "mwu", 0)
+            writeU64(d, "mcd", 0); writeU64(d, "mcu", 0)
         }
+
+        // 当天/当月实时值覆盖历史同名条目（旧版本升级时也借此回填历史）
+        dailyHistory[today] = currentTotals
+        monthlyHistory[month] = currentMonthTotals
+        pruneDailyHistory()
+        pruneMonthlyHistory()
+        persistHistory()
+
         statsReady = d.object(forKey: key("lwd")) != nil
         if statsReady {
             lastWifi = (readU64(d, "lwd"), readU64(d, "lwu"))
@@ -1167,29 +1273,106 @@ final class NetSpeedService: NSObject, ObservableObject, CLLocationManagerDelega
 
     private func saveStats() {
         let d = UserDefaults.standard
+        let today = dateKey(.day)
+        let month = dateKey(.month)
         writeU64(d, "twd", todayWiFiDown); writeU64(d, "twu", todayWiFiUp)
         writeU64(d, "tcd", todayCellDown); writeU64(d, "tcu", todayCellUp)
         writeU64(d, "mwd", monthWiFiDown); writeU64(d, "mwu", monthWiFiUp)
         writeU64(d, "mcd", monthCellDown); writeU64(d, "mcu", monthCellUp)
         writeU64(d, "lwd", lastWifi.0); writeU64(d, "lwu", lastWifi.1)
         writeU64(d, "lcd", lastCell.0); writeU64(d, "lcu", lastCell.1)
-        d.set(dateKey(.day), forKey: key("day"))
-        d.set(dateKey(.month), forKey: key("month"))
+        d.set(today, forKey: key("day"))
+        d.set(month, forKey: key("month"))
+
+        // 同步当天/当月到历史，再落盘
+        dailyHistory[today] = currentTotals
+        monthlyHistory[month] = currentMonthTotals
+        pruneDailyHistory()
+        pruneMonthlyHistory()
+        persistHistory()
+
         lastSaveAt = Date()
         isDirty = false
     }
 
     private func rolloverIfNeeded() {
         let d = UserDefaults.standard
+        var changed = false
         let today = dateKey(.day)
-        if d.string(forKey: key("day")) != today {
+        let storedDay = d.string(forKey: key("day"))
+        if storedDay != today {
+            // 跨天：把昨天的累计归档到它自己的日期，再清零今天（落盘值同步写 0，防止中途被杀后重复计入）
+            if let old = storedDay, dailyHistory[old] != currentTotals {
+                dailyHistory[old] = currentTotals
+            }
             resetToday()
             d.set(today, forKey: key("day"))
+            writeU64(d, "twd", 0); writeU64(d, "twu", 0)
+            writeU64(d, "tcd", 0); writeU64(d, "tcu", 0)
+            dailyHistory[today] = TrafficTotals()
+            changed = true
         }
         let month = dateKey(.month)
-        if d.string(forKey: key("month")) != month {
+        let storedMonth = d.string(forKey: key("month"))
+        if storedMonth != month {
+            if let old = storedMonth, monthlyHistory[old] != currentMonthTotals {
+                monthlyHistory[old] = currentMonthTotals
+            }
             resetMonth()
             d.set(month, forKey: key("month"))
+            writeU64(d, "mwd", 0); writeU64(d, "mwu", 0)
+            writeU64(d, "mcd", 0); writeU64(d, "mcu", 0)
+            monthlyHistory[month] = TrafficTotals()
+            changed = true
         }
+        if changed {
+            pruneDailyHistory()
+            pruneMonthlyHistory()
+            persistHistory()
+        }
+    }
+
+    // MARK: - 主页统计查询
+
+    /// 本月已过天数（用于日均）
+    var monthDayCount: Int {
+        max(1, Calendar.current.component(.day, from: Date()))
+    }
+
+    /// 近 N 天（含今天，旧→新）：今天用实时累加值，其余取每日历史
+    func recentDays(_ n: Int) -> [DayUsage] {
+        let cal = Calendar.current
+        let startOfToday = cal.startOfDay(for: Date())
+        let todayKey = dateKey(.day)
+        let names = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"]
+        var out: [DayUsage] = []
+        for offset in stride(from: n - 1, through: 0, by: -1) {
+            guard let date = cal.date(byAdding: .day, value: -offset, to: startOfToday) else { continue }
+            let k = dateKey(.day, for: date)
+            let isToday = k == todayKey
+            let totals = isToday ? currentTotals : (dailyHistory[k] ?? TrafficTotals())
+            let label = isToday ? "今天" : names[(cal.component(.weekday, from: date) - 1) % 7]
+            out.append(DayUsage(key: k, date: date, label: label, totals: totals, isToday: isToday))
+        }
+        return out
+    }
+
+    /// 历史月份（新→旧）：当月用实时累加值，其余取每月历史；过滤全 0 的旧月份
+    var monthlyUsage: [MonthUsage] {
+        let currentKey = dateKey(.month)
+        var map = monthlyHistory
+        map[currentKey] = currentMonthTotals
+        return map.keys.sorted(by: >).compactMap { k in
+            guard let t = map[k] else { return nil }
+            let isCurrent = k == currentKey
+            if !isCurrent && t.total == 0 { return nil }
+            return MonthUsage(key: k, label: Self.monthLabel(k), totals: t, isCurrent: isCurrent)
+        }
+    }
+
+    private static func monthLabel(_ key: String) -> String {
+        let parts = key.split(separator: "-")
+        guard parts.count == 2, let m = Int(parts[1]) else { return key }
+        return "\(parts[0])年\(m)月"
     }
 }
