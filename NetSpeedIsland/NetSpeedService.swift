@@ -16,8 +16,8 @@ final class NetSpeedService: NSObject, ObservableObject, CLLocationManagerDelega
     @Published var ifaceName: String = "—"
     @Published var isRunning: Bool = false
     @Published var keepAlive: Bool = false
-    // 后台提交间隔（秒），可调 2 / 3 / 5 / 10；默认 5 秒（2 秒档约 12 分钟后灵动岛会被系统降频变慢）
-    @Published var bgInterval: Double = 5.0
+    // 后台提交间隔（秒），可调 2 / 3 / 4 / 5 / 10；默认 4 秒（2 秒档约 12 分钟后灵动岛会被系统降频变慢）
+    @Published var bgInterval: Double = 4.0
     @Published var statusMessage: String = "尚未启动"
     @Published var diagnosticText: String = "尚未开始"
 
@@ -160,7 +160,12 @@ final class NetSpeedService: NSObject, ObservableObject, CLLocationManagerDelega
         // 后台保活默认开启，并记住用户上次的开关选择
         let savedKeepAlive = (UserDefaults.standard.object(forKey: "ns.keepAlive") as? Bool) ?? true
         keepAlive = savedKeepAlive
-        if let savedInterval = UserDefaults.standard.object(forKey: "ns.bgInterval") as? Double, savedInterval > 0 {
+        // 默认档位调整为 4 秒：旧版本保存过档位的也一次性切到 4 秒，之后仍记住用户选择
+        if !UserDefaults.standard.bool(forKey: "ns.bgIntervalDefault4Applied") {
+            bgInterval = 4.0
+            UserDefaults.standard.set(4.0, forKey: "ns.bgInterval")
+            UserDefaults.standard.set(true, forKey: "ns.bgIntervalDefault4Applied")
+        } else if let savedInterval = UserDefaults.standard.object(forKey: "ns.bgInterval") as? Double, savedInterval > 0 {
             bgInterval = savedInterval
         }
 
