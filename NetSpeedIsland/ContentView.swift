@@ -1,3 +1,4 @@
+import Combine
 import SwiftUI
 import UIKit
 
@@ -6,6 +7,8 @@ struct ContentView: View {
 
     // 诊断面板展开时才构建诊断文本，收起时避免每秒刷新主界面
     @State private var diagExpanded = false
+    // 电池信息：只在进入主页 / 回到前台 / 手动点刷新时读取，不常驻定时器
+    @StateObject private var battery = BatteryMonitor()
 
     var body: some View {
         ScrollView {
@@ -24,6 +27,8 @@ struct ContentView: View {
                         .foregroundStyle(.secondary)
 
                     statsSection
+
+                    batterySection
 
                     Toggle(
                         "后台保活（定位 + 静音，较省电）",
@@ -117,6 +122,73 @@ struct ContentView: View {
         }
         .onAppear {
             service.resumePiPIfNeeded()
+            battery.refresh()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
+            battery.refresh()
+        }
+    }
+
+    // MARK: - 电池
+
+    private var batterySection: some View {
+        let s = battery.snapshot
+        return cardBox {
+            HStack {
+                Text("电池")
+                    .font(.headline)
+                Spacer()
+                Button {
+                    battery.refresh()
+                } label: {
+                    Label("刷新", systemImage: "arrow.clockwise")
+                        .font(.caption)
+                }
+            }
+            if let err = s.errorText {
+                Text(err)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            batteryRow("当前电池容量", mAhText(s.currentCapacity))
+            batteryRow("设计最大容量", mAhText(s.designCapacity))
+            batteryRow("有效最大容量", maxCapacityText(s))
+            batteryRow("充电周期", s.cycleCount.map { "\($0) 次" } ?? "—")
+            Divider()
+            batteryRow("当前电压", s.voltageMv.map { "\($0) mV" } ?? "—")
+            batteryRow("当前电流", s.amperageMa.map { "\($0) mA" } ?? "—")
+            batteryRow("当前充电功率", wattsText(s))
+            batteryRow("电池温度", s.temperatureC.map { String(format: "%.1f °C", $0) } ?? "—")
+        }
+    }
+
+    private func mAhText(_ v: Int?) -> String {
+        guard let v else { return "—" }
+        return "\(v) mAh"
+    }
+
+    private func maxCapacityText(_ s: BatterySnapshot) -> String {
+        guard let v = s.maxCapacity else { return "—" }
+        if let delta = s.healthDeltaPercent {
+            return "\(v) mAh (\(String(format: "%+.1f", delta))%)"
+        }
+        return "\(v) mAh"
+    }
+
+    private func wattsText(_ s: BatterySnapshot) -> String {
+        guard let w = s.chargingWatts else { return "—" }
+        if w <= 0.05 { return s.isCharging ? "0.0 W" : "未充电" }
+        return String(format: "%.1f W", w)
+    }
+
+    private func batteryRow(_ name: String, _ value: String) -> some View {
+        HStack {
+            Text(name)
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+            Spacer()
+            Text(value)
+                .font(.footnote.monospacedDigit())
         }
     }
 
