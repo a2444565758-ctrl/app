@@ -48,7 +48,7 @@ struct ContentView: View {
                             PiPSourcePreview(view: previewView)
                                 .frame(width: 176, height: 44)
                                 .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                            Text("上面是悬浮窗画面（App 内不弹小窗）。切到后台时系统会自动弹出画中画小窗，把它拖到屏幕边缘会收成一个可点开的小耳朵，不要点关闭；开着它时可关掉上面的「后台保活（定位 + 静音）」更省电。它与 B 站等画中画小窗互斥（同一时间只能有一个画中画）。")
+                            Text("上面黑框是画中画视频源（AVPlayer 循环播放极小的纯黑静音视频，App 内不弹小窗）。切到后台时系统会自动弹出画中画小窗，把它拖到屏幕边缘会收成一个可点开的小耳朵，不要点关闭；开着它时可关掉上面的「后台保活（定位 + 静音）」更省电。它与 B 站等画中画小窗互斥（同一时间只能有一个画中画）。")
                                 .font(.caption2)
                                 .foregroundStyle(.secondary)
                         }
