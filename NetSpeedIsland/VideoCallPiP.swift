@@ -89,8 +89,8 @@ final class PiPPrivateBridge {
         if !hiddenInstalled.contains(key) {
             let selector = NSSelectorFromString("_proxyControlsStyle")
             guard let method = class_getInstanceMethod(adapterClass, selector),
-                  method_getNumberOfArguments(method) == 2,
-                  let ret = method_copyReturnType(method) else { return nil }
+                  method_getNumberOfArguments(method) == 2 else { return nil }
+            let ret = method_copyReturnType(method)
             defer { free(ret) }
             guard String(cString: ret) == "q" else { return nil }
             let original = unsafeBitCast(method_getImplementation(method), to: Getter.self)
