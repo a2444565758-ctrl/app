@@ -52,12 +52,13 @@ struct NetSpeedIslandWidget: Widget {
                     }
                 }
             }             compactLeading: {
-                // 只放小小的下行速率；右侧留空，让灵动岛整体更短，不挡运营商信号格
+                // 只放小小的下行速率；固定 22pt 宽 + 自动缩字，数值再大也不撑长灵动岛，不挡运营商信号格；右侧留空
                 Text(context.state.downCompactPerSecond)
                     .font(.system(size: 9, weight: .semibold).monospacedDigit())
                     .foregroundStyle(Color(red: 0.36, green: 0.92, blue: 0.96))
                     .lineLimit(1)
                     .minimumScaleFactor(0.6)
+                    .frame(width: 22, alignment: .leading)
             } compactTrailing: {
                 EmptyView()
             } minimal: {
