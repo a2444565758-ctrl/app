@@ -58,7 +58,7 @@ final class NetSpeedService: NSObject, ObservableObject, CLLocationManagerDelega
     private var pipController: PiPKeepAliveController?
     private var pipPossible: Bool { pipController?.isPossible ?? false }
     private var pipActive: Bool { pipController?.isActive ?? false }
-    private var pipFrames: Int { pipController?.frameCount ?? 0 }
+    private var pipPlaying: Bool { pipController?.isPlaying ?? false }
     private var pipLastError: String { pipController?.lastError ?? "" }
     var pipSourceView: PiPSourceView? { pipController?.sourceView }
 
@@ -671,21 +671,24 @@ final class NetSpeedService: NSObject, ObservableObject, CLLocationManagerDelega
             recordEvent("画中画保活 = 开")
             pipController?.render(down: downText, up: upText)
             pipController?.prepareAudioForBackground()
-            statusMessage = "画中画保活已开启：切到后台时会自动弹出悬浮小窗，把它拖到屏幕边缘可收成小耳朵。开着它时可关掉「后台保活（定位 + 静音）」更省电。"
+            pipController?.ensurePlaying()
+            statusMessage = "画中画保活已开启（AVPlayer 实验）：切到后台时会自动弹出悬浮小窗，把它拖到屏幕边缘可收成小耳朵。开着它时可关掉「后台保活（定位 + 静音）」更省电。"
         } else {
             pipEnabled = false
             UserDefaults.standard.set(false, forKey: "ns.pipKeepAlive")
-            pipController?.stop()
+            pipController?.shutdown()
             recordEvent("画中画保活 = 关")
             statusMessage = "画中画保活已关闭。"
         }
         refreshDiagnostics()
     }
 
-    /// 界面出现时调用：恢复上次保存的画中画开关（只准备画面，不立即开画中画；切后台时由系统自动弹）
+    /// 界面出现时调用：恢复上次保存的画中画开关（只准备画面并开始内联播放，不立即开画中画；切后台时由系统自动弹）
     func resumePiPIfNeeded() {
         guard pipEnabled, let pip = pipController else { return }
         pip.render(down: downText, up: upText)
+        pip.prepareAudioForBackground()
+        pip.ensurePlaying()
     }
 
     // MARK: - 后台定位保活（低精度，仅用于让进程在后台存活）
@@ -1175,7 +1178,7 @@ final class NetSpeedService: NSObject, ObservableObject, CLLocationManagerDelega
         状态=\(appState)  低电量=\(ProcessInfo.processInfo.isLowPowerModeEnabled ? "开" : "关")
         活动数=\(Activity<NetSpeedAttributes>.activities.count)  当前活动=\(aid)
         保活开关=\(keepAlive)  音频: active=\(audioPlayer?.isPlaying ?? false)
-        画中画保活=\(pipEnabled ? "开" : "关") 支持=\(PiPKeepAliveController.isSupported) 可开启=\(pipPossible) 进行中=\(pipActive) 帧数=\(pipFrames)\(pipLastError.isEmpty ? "" : " 错误=\(pipLastError)")
+        画中画保活=\(pipEnabled ? "开" : "关") 支持=\(PiPKeepAliveController.isSupported) 可开启=\(pipPossible) 进行中=\(pipActive) 播放=\(pipPlaying ? "是" : "否")\(pipLastError.isEmpty ? "" : " 错误=\(pipLastError)")
         定位: 授权=\(authText) upd=\(locationUpdating) 次数=\(locationUpdatesCount) 后台定位=\(locationManager.allowsBackgroundLocationUpdates)
         \(bgInfo)
         后台提交=\(bgSubmitCount) 后台完成=\(bgDoneCount) 延迟=\(latencyText) 后台最大完成间隔=\(gapText)
