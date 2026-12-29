@@ -77,7 +77,12 @@ final class PiPKeepAliveController: NSObject {
         looper = loop
         sourceView.playerLayer.player = queuePlayer
 
-        let c = AVPictureInPictureController(playerLayer: sourceView.playerLayer)
+        guard let c = AVPictureInPictureController(playerLayer: sourceView.playerLayer) else {
+            lastError = "无法创建画中画控制器"
+            onEvent?("画中画初始化失败: 无法创建控制器")
+            onStateChange?()
+            return
+        }
         c.delegate = self
         c.requiresLinearPlayback = true
         // 离开 App 时若画中画还处于"内联播放"状态，允许系统自动弹出画中画
