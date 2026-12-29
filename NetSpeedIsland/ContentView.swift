@@ -34,6 +34,27 @@ struct ContentView: View {
                     )
                     .font(.subheadline)
 
+                    Toggle(
+                        "画中画保活（0.1pt 隐藏 + 并存适配，实验）",
+                        isOn: Binding(
+                            get: { service.pipEnabled },
+                            set: { service.setPiPKeepAlive($0) }
+                        )
+                    )
+                    .font(.subheadline)
+
+                    if service.pipEnabled, let previewView = service.pipSourceView {
+                        VStack(alignment: .leading, spacing: 4) {
+                            PiPSourcePreview(view: previewView)
+                                .frame(width: 176, height: 44)
+                                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(Color.secondary.opacity(0.35)))
+                            Text("上面透明框是画中画内联源（不开画中画时看不见）。开启后切到后台，系统会自动弹出 0.1pt 隐藏的 VideoCall 画中画，并尝试用私有适配写入并存类型 6，看灵动岛是否还在且继续刷新。此开关依赖系统内部接口，仅实验用。")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+
                     VStack(alignment: .leading, spacing: 4) {
                         Text("后台刷新间隔（前台固定 1 秒）")
                             .font(.caption)
@@ -93,6 +114,9 @@ struct ContentView: View {
                         .multilineTextAlignment(.center)
                 }
             .padding()
+        }
+        .onAppear {
+            service.resumePiPIfNeeded()
         }
     }
 
