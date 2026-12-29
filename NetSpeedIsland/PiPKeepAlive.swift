@@ -3,15 +3,17 @@ import AVKit
 import SwiftUI
 import UIKit
 
-/// 画中画视频源的底层视图：AVSampleBufferDisplayLayer 作为画中画画面
+/// 画中画视频源视图：AVPlayerLayer 作为画中画画面
 final class PiPSourceView: UIView {
-    override class var layerClass: AnyClass { AVSampleBufferDisplayLayer.self }
+    override class var layerClass: AnyClass { AVPlayerLayer.self }
 
-    var displayLayer: AVSampleBufferDisplayLayer { layer as! AVSampleBufferDisplayLayer }
+    var playerLayer: AVPlayerLayer { layer as! AVPlayerLayer }
 
     override init(frame: CGRect) {
         super.init(frame: frame)
         backgroundColor = .black
+        playerLayer.videoGravity = .resizeAspect
+        playerLayer.backgroundColor = UIColor.black.cgColor
     }
 
     required init?(coder: NSCoder) {
@@ -28,19 +30,19 @@ struct PiPSourcePreview: UIViewRepresentable {
     func updateUIView(_ uiView: PiPSourceView, context: Context) {}
 }
 
-/// 画中画保活（实验）：
-/// 用系统标准的"视频画中画"（AVSampleBufferDisplayLayer + AVPictureInPictureController），
-/// 每秒喂一帧深色网速条。画中画处于播放状态时系统把 App 当成媒体播放中，进程在后台不会被挂起；
+/// 画中画保活（实验：AVPlayer 变体）：
+/// 用系统标准视频画中画（AVPlayerLayer + AVPictureInPictureController），循环播放一段极小的纯黑静音视频
+/// （pip_black.mp4，打包在 App 内）。画中画处于播放中时系统把 App 当成媒体播放状态，后台进程不被挂起；
 /// 把画中画小窗拖到屏幕边缘，系统会自动把它收成一个带箭头的小耳朵。
-/// 前提：Info.plist 的 UIBackgroundModes 含 audio，音频会话为 playback（项目已具备）。
+/// 本变体的目的：验证"真正在播放视频"的 AVPlayer 画中画是否不再压掉本 App 的灵动岛实时活动。
 final class PiPKeepAliveController: NSObject {
     static var isSupported: Bool { AVPictureInPictureController.isPictureInPictureSupported() }
 
     let sourceView = PiPSourceView()
     private(set) var isPossible = false
-    private(set) var frameCount = 0
     private(set) var lastError = ""
     var isActive: Bool { controller?.isPictureInPictureActive ?? false }
+    var isPlaying: Bool { player?.timeControlStatus == .playing }
 
     /// 关键事件（写进诊断的关键事件时间线）
     var onEvent: ((String) -> Void)?
@@ -50,22 +52,32 @@ final class PiPKeepAliveController: NSObject {
     var onStateChange: (() -> Void)?
 
     private var controller: AVPictureInPictureController?
+    private var player: AVQueuePlayer?
+    private var looper: AVPlayerLooper?
     private var possibleObs: NSKeyValueObservation?
     private var pendingStart = false
     private var startAttempts = 0
+    private var wantsPlayback = true
     private var lastDown = "0 B/s"
     private var lastUp = "0 B/s"
 
     func setup() {
         guard PiPKeepAliveController.isSupported, controller == nil else { return }
-        sourceView.displayLayer.videoGravity = .resizeAspect
-        render(down: lastDown, up: lastUp)
+        guard let url = Bundle.main.url(forResource: "pip_black", withExtension: "mp4") else {
+            lastError = "缺少视频文件 pip_black.mp4"
+            onEvent?("画中画初始化失败: 缺少视频文件")
+            onStateChange?()
+            return
+        }
+        let item = AVPlayerItem(url: url)
+        let queuePlayer = AVQueuePlayer()
+        queuePlayer.isMuted = true
+        let loop = AVPlayerLooper(player: queuePlayer, templateItem: item)
+        player = queuePlayer
+        looper = loop
+        sourceView.playerLayer.player = queuePlayer
 
-        let source = AVPictureInPictureController.ContentSource(
-            sampleBufferDisplayLayer: sourceView.displayLayer,
-            playbackDelegate: self
-        )
-        let c = AVPictureInPictureController(contentSource: source)
+        let c = AVPictureInPictureController(playerLayer: sourceView.playerLayer)
         c.delegate = self
         c.requiresLinearPlayback = true
         // 离开 App 时若画中画还处于"内联播放"状态，允许系统自动弹出画中画
@@ -84,20 +96,21 @@ final class PiPKeepAliveController: NSObject {
         controller = c
     }
 
-    /// 喂一帧最新网速（tick 调用）
+    /// tick 调用：只记录最新网速文本（画面是纯黑循环视频，不含文字；保留接口不改动服务层调用）
     func render(down: String, up: String) {
         lastDown = down
         lastUp = up
-        guard let buffer = PiPFrameRenderer.makeSampleBuffer(down: down, up: up) else { return }
-        let renderer = sourceView.displayLayer.sampleBufferRenderer
-        if renderer.status == .failed {
-            renderer.flush()
-        }
-        renderer.enqueue(buffer)
-        frameCount += 1
     }
 
-    /// 请求开启画中画：图层刚挂到界面时 isPictureInPicturePossible 可能还是 false，等它就绪再开
+    /// 开始/恢复内联播放：系统要求画中画内容处于播放中才允许（自动）弹出画中画
+    func ensurePlaying() {
+        guard let player, wantsPlayback else { return }
+        if player.timeControlStatus != .playing {
+            player.play()
+        }
+    }
+
+    /// 请求开启画中画（目前不在前台调用，保留给实验/回退用）
     func requestStart() {
         guard controller != nil, !isActive else { return }
         pendingStart = true
@@ -109,7 +122,7 @@ final class PiPKeepAliveController: NSObject {
         guard pendingStart, let controller, !controller.isPictureInPictureActive else { return }
         guard controller.isPictureInPicturePossible else {
             startAttempts += 1
-            if startAttempts > 30 {   // 约 9 秒仍不可开启就放弃，等回前台/切换再试
+            if startAttempts > 30 {   // 约 9 秒仍不可开启就放弃
                 pendingStart = false
                 lastError = "暂时不可开启"
                 onEvent?("画中画开启失败: 暂时不可开启")
@@ -123,12 +136,14 @@ final class PiPKeepAliveController: NSObject {
         }
         pendingStart = false
         prepareAudioSession()
+        ensurePlaying()
         controller.startPictureInPicture()
     }
 
-    /// 切后台前调用：提前把音频会话设为 playback，保证系统自动弹出画中画时能正常启动
+    /// 切后台前调用：提前把音频会话设为 playback 并保持播放，保证系统自动弹出画中画时能正常启动
     func prepareAudioForBackground() {
         prepareAudioSession()
+        ensurePlaying()
     }
 
     /// 画中画要求音频会话为 playback；mixWithOthers 不打断用户正在听的音乐
@@ -142,12 +157,20 @@ final class PiPKeepAliveController: NSObject {
         }
     }
 
+    /// 收起画中画但保持内联播放（回前台时用）
     func stop() {
         pendingStart = false
         lastError = ""
         if controller?.isPictureInPictureActive == true {
             controller?.stopPictureInPicture()
         }
+    }
+
+    /// 关闭画中画保活开关：收起画中画并停止播放
+    func shutdown() {
+        wantsPlayback = false
+        stop()
+        player?.pause()
     }
 }
 
@@ -165,6 +188,8 @@ extension PiPKeepAliveController: AVPictureInPictureControllerDelegate {
     func pictureInPictureControllerDidStopPictureInPicture(_ controller: AVPictureInPictureController) {
         DispatchQueue.main.async {
             self.onEvent?("画中画已关闭")
+            // 回到内联状态后继续播放，下一次进后台系统才能再次自动弹出
+            if self.wantsPlayback { self.ensurePlaying() }
             self.onStateChange?()
         }
     }
@@ -186,140 +211,5 @@ extension PiPKeepAliveController: AVPictureInPictureControllerDelegate {
         restoreUserInterfaceForPictureInPictureStopWithCompletionHandler completionHandler: @escaping (Bool) -> Void
     ) {
         completionHandler(true)
-    }
-}
-
-// MARK: - 播放控制（画面是实时内容，没有暂停和进度）
-
-extension PiPKeepAliveController: AVPictureInPictureSampleBufferPlaybackDelegate {
-    func pictureInPictureController(_ controller: AVPictureInPictureController, setPlaying playing: Bool) {}
-
-    func pictureInPictureControllerTimeRangeForPlayback(_ controller: AVPictureInPictureController) -> CMTimeRange {
-        // 无限长的时间范围表示直播内容，画中画不显示进度条
-        CMTimeRange(start: .negativeInfinity, duration: .positiveInfinity)
-    }
-
-    func pictureInPictureControllerIsPlaybackPaused(_ controller: AVPictureInPictureController) -> Bool {
-        false
-    }
-
-    func pictureInPictureController(
-        _ controller: AVPictureInPictureController,
-        didTransitionToRenderSize newRenderSize: CMVideoDimensions
-    ) {}
-
-    func pictureInPictureController(
-        _ controller: AVPictureInPictureController,
-        skipByInterval skipInterval: CMTime,
-        completion completionHandler: @escaping () -> Void
-    ) {
-        completionHandler()
-    }
-}
-
-// MARK: - 画面渲染
-
-/// 把网速画成一帧"视频"给画中画显示：480×120 深色横条，一行青色小字
-enum PiPFrameRenderer {
-    static let size = CGSize(width: 480, height: 120)
-
-    private static let textColor = UIColor(red: 0.35, green: 0.9, blue: 0.95, alpha: 1)
-    private static let background = UIColor(red: 0.06, green: 0.06, blue: 0.08, alpha: 1)
-
-    static func makeSampleBuffer(down: String, up: String) -> CMSampleBuffer? {
-        guard let pixelBuffer = makePixelBuffer() else { return nil }
-        draw(into: pixelBuffer, down: down, up: up)
-        return wrap(pixelBuffer)
-    }
-
-    private static func makePixelBuffer() -> CVPixelBuffer? {
-        let attributes: [CFString: Any] = [
-            kCVPixelBufferCGImageCompatibilityKey: true,
-            kCVPixelBufferCGBitmapContextCompatibilityKey: true,
-            kCVPixelBufferIOSurfacePropertiesKey: [CFString: Any](),
-        ]
-        var buffer: CVPixelBuffer?
-        CVPixelBufferCreate(
-            kCFAllocatorDefault, Int(size.width), Int(size.height),
-            kCVPixelFormatType_32BGRA, attributes as CFDictionary, &buffer
-        )
-        return buffer
-    }
-
-    private static func draw(into buffer: CVPixelBuffer, down: String, up: String) {
-        CVPixelBufferLockBaseAddress(buffer, [])
-        defer { CVPixelBufferUnlockBaseAddress(buffer, []) }
-        guard let context = CGContext(
-            data: CVPixelBufferGetBaseAddress(buffer),
-            width: CVPixelBufferGetWidth(buffer),
-            height: CVPixelBufferGetHeight(buffer),
-            bitsPerComponent: 8,
-            bytesPerRow: CVPixelBufferGetBytesPerRow(buffer),
-            space: CGColorSpaceCreateDeviceRGB(),
-            bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
-        ) else { return }
-
-        // CoreGraphics 原点在左下角，翻转成 UIKit 的左上角再画文字
-        context.translateBy(x: 0, y: size.height)
-        context.scaleBy(x: 1, y: -1)
-        UIGraphicsPushContext(context)
-        defer { UIGraphicsPopContext() }
-
-        context.setFillColor(background.cgColor)
-        context.fill(CGRect(origin: .zero, size: size))
-
-        let text = "↓ \(down)   ↑ \(up)" as NSString
-        let inset: CGFloat = 18
-        let maxWidth = size.width - inset * 2
-        var fontSize: CGFloat = 34
-        var attributes: [NSAttributedString.Key: Any] = [
-            .font: UIFont.monospacedDigitSystemFont(ofSize: fontSize, weight: .semibold),
-            .foregroundColor: textColor,
-        ]
-        let naturalWidth = text.size(withAttributes: attributes).width
-        if naturalWidth > maxWidth {
-            fontSize = max(12, fontSize * maxWidth / naturalWidth)
-            attributes[.font] = UIFont.monospacedDigitSystemFont(ofSize: fontSize, weight: .semibold)
-        }
-        let textSize = text.size(withAttributes: attributes)
-        text.draw(
-            at: CGPoint(x: (size.width - textSize.width) / 2, y: (size.height - textSize.height) / 2),
-            withAttributes: attributes
-        )
-    }
-
-    private static func wrap(_ pixelBuffer: CVPixelBuffer) -> CMSampleBuffer? {
-        var format: CMVideoFormatDescription?
-        CMVideoFormatDescriptionCreateForImageBuffer(
-            allocator: kCFAllocatorDefault, imageBuffer: pixelBuffer, formatDescriptionOut: &format
-        )
-        guard let format else { return nil }
-
-        var timing = CMSampleTimingInfo(
-            duration: .invalid,
-            presentationTimeStamp: CMClockGetTime(CMClockGetHostTimeClock()),
-            decodeTimeStamp: .invalid
-        )
-        var sampleBuffer: CMSampleBuffer?
-        CMSampleBufferCreateReadyWithImageBuffer(
-            allocator: kCFAllocatorDefault,
-            imageBuffer: pixelBuffer,
-            formatDescription: format,
-            sampleTiming: &timing,
-            sampleBufferOut: &sampleBuffer
-        )
-        guard let sampleBuffer else { return nil }
-
-        // 不按时间戳排队播放，收到就立刻显示
-        if let attachments = CMSampleBufferGetSampleAttachmentsArray(sampleBuffer, createIfNecessary: true),
-           CFArrayGetCount(attachments) > 0 {
-            let dictionary = unsafeBitCast(CFArrayGetValueAtIndex(attachments, 0), to: CFMutableDictionary.self)
-            CFDictionarySetValue(
-                dictionary,
-                Unmanaged.passUnretained(kCMSampleAttachmentKey_DisplayImmediately).toOpaque(),
-                Unmanaged.passUnretained(kCFBooleanTrue).toOpaque()
-            )
-        }
-        return sampleBuffer
     }
 }
