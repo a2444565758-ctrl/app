@@ -15,12 +15,13 @@ struct NetSpeedAttributes: ActivityAttributes {
 }
 
 extension NetSpeedAttributes.ContentState {
-    /// 紧凑胶囊左侧显示的短文本：只要下行，如 5K/s、1.2M/s、500B/s
+    /// 紧凑胶囊左侧显示的短文本：只要下行、不带 /s（如 0B、123B、500K、12.3M）；
+    /// 视图里配固定宽度框，避免数值变大时把灵动岛撑长挡住运营商信号格
     var downCompactPerSecond: String {
         let s = downCompact.isEmpty ? "0" : downCompact
         if let last = s.last, last.isLetter {
-            return s + "/s"
+            return s
         }
-        return s == "0" ? "0B/s" : s + "B/s"
+        return s + "B"
     }
 }
