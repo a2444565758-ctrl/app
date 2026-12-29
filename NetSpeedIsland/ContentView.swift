@@ -48,16 +48,11 @@ struct ContentView: View {
                     )
                     .font(.subheadline)
 
-                    if service.pipEnabled, let previewView = service.pipSourceView {
-                        VStack(alignment: .leading, spacing: 4) {
-                            PiPSourcePreview(view: previewView)
-                                .frame(width: 176, height: 44)
-                                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                                .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(Color.secondary.opacity(0.35)))
-                            Text("上面透明框是画中画内联源（不开画中画时看不见）。开启后切到后台，系统会自动弹出 0.1pt 隐藏的 VideoCall 画中画，并尝试用私有适配写入并存类型 6，看灵动岛是否还在且继续刷新。此开关依赖系统内部接口，仅实验用。")
-                                .font(.caption2)
-                                .foregroundStyle(.secondary)
-                        }
+                    if service.pipEnabled, service.pipSourceView != nil {
+                        Text("画中画内联源已挂在页面底层（透明看不见）。开启后会立即启动 0.1pt 隐藏的 VideoCall 画中画并全程常驻（回前台也不关，照 GlobalRefresh 实测做法），同时尝试用私有适配写入并存类型 6；被系统关掉会自动重启，关闭开关即停止。此开关依赖系统内部接口，仅实验用。")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                            .frame(maxWidth: .infinity, alignment: .leading)
                     }
 
                     VStack(alignment: .leading, spacing: 4) {
@@ -119,6 +114,15 @@ struct ContentView: View {
                         .multilineTextAlignment(.center)
                 }
             .padding()
+        }
+        // 画中画内联源固定挂在页面底层，避免随列表滚动移出屏幕导致画中画被系统停掉
+        .background(alignment: .topLeading) {
+            if service.pipEnabled, let previewView = service.pipSourceView {
+                PiPSourcePreview(view: previewView)
+                    .frame(width: 44, height: 44)
+                    .opacity(0.01)
+                    .allowsHitTesting(false)
+            }
         }
         .onAppear {
             service.resumePiPIfNeeded()

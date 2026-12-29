@@ -471,9 +471,9 @@ final class NetSpeedService: NSObject, ObservableObject, CLLocationManagerDelega
         digestSkips = 0
         digestMaxLatencyMs = 0
         if keepAlive { startLocationKeepAlive() }
-        // 画中画保活：切后台前备好音频会话，并确保私有并存适配已预置，随后由系统自动弹出画中画
+        // 画中画保活：切后台时确保画中画处于活跃状态（照 GlobalRefresh 的做法，常驻不关）
         if pipEnabled, let pip = pipController {
-            pip.prepareAudioForBackground()
+            pip.ensureActive()
         }
         if isRunning { scheduleTimer() }
         if isDirty { saveStats() }
@@ -500,9 +500,9 @@ final class NetSpeedService: NSObject, ObservableObject, CLLocationManagerDelega
                 recordEvent("自愈: 定位重启(回前台) #\(selfHealCount)")
             }
         }
-        // 画中画保活：回前台时如果小窗还在，主动收起来回到内联状态
-        if pipEnabled, let pip = pipController, pip.isActive {
-            pip.stop()
+        // 画中画保活：回前台也不关闭（GlobalRefresh 实测是全程常驻），只确保它还活着
+        if pipEnabled, let pip = pipController {
+            pip.ensureActive()
         }
         // 仅从真实后台返回且停留足够久时重建（下拉通知中心/控制中心只是临时 inactive；短暂切换不重建）
         if isRunning && returnedFromBackground && lastBgSeconds >= minBackgroundForRecreate {
@@ -667,8 +667,9 @@ final class NetSpeedService: NSObject, ObservableObject, CLLocationManagerDelega
             pipEnabled = true
             UserDefaults.standard.set(true, forKey: "ns.pipKeepAlive")
             recordEvent("画中画保活 = 开")
-            pipController?.prepareForBackground()
-            statusMessage = "画中画保活已开启（实验）：切后台时系统自动弹出 0.1pt 隐藏画中画，并尝试写入并存类型 6。请看灵动岛是否还在。"
+            // 照 GlobalRefresh：一开启就启动画中画，之后前台/后台全程常驻，只停手动关闭
+            pipController?.setWanted(true)
+            statusMessage = "画中画保活已开启（实验）：0.1pt 隐藏画中画常驻，并尝试写入并存类型 6。请看灵动岛是否还在。"
         } else {
             pipEnabled = false
             UserDefaults.standard.set(false, forKey: "ns.pipKeepAlive")
@@ -679,10 +680,10 @@ final class NetSpeedService: NSObject, ObservableObject, CLLocationManagerDelega
         refreshDiagnostics()
     }
 
-    /// 界面出现时调用：恢复上次保存的画中画开关并预置私有并存适配
+    /// 界面出现时调用：恢复上次保存的画中画开关并让它常驻
     func resumePiPIfNeeded() {
         guard pipEnabled, let pip = pipController else { return }
-        pip.prepareForBackground()
+        pip.setWanted(true)
     }
 
     // MARK: - 后台定位保活

@@ -286,6 +286,11 @@ final class VideoCallPiPKeepAliveController: NSObject {
     private var startAttempts = 0
     private var followUpWork: DispatchWorkItem?
     private var prepared = false
+    // 开关状态：开着就一直让画中画常驻（照 GlobalRefresh 的实测行为，回前台不关）
+    private var wanted = false
+    // 意外被系统关闭 / 开启失败后的自动恢复
+    private var recoveryAttempts = 0
+    private var recoveryWork: DispatchWorkItem?
 
     func setup() {
         guard Self.isSupported, controller == nil else { return }
@@ -330,7 +335,26 @@ final class VideoCallPiPKeepAliveController: NSObject {
         controller = c
     }
 
-    /// 开启开关 / 恢复时调用：预置私有并存适配（必须在系统自动弹出画中画之前）
+    /// 开关：开启 = 预置并存适配并立刻启动画中画（之后全程常驻）；关闭 = 停止
+    func setWanted(_ on: Bool) {
+        wanted = on
+        if on {
+            recoveryAttempts = 0
+            prepareForBackground()
+            if !isActive { requestStart() }
+        } else {
+            stop()
+        }
+    }
+
+    /// 前后台切换时调用：只要开关开着，就保证画中画还活着（意外被关掉则重启）
+    func ensureActive() {
+        guard wanted else { return }
+        prepareForBackground()
+        if !isActive { requestStart() }
+    }
+
+    /// 开启开关 / 恢复时调用：预置私有并存适配（必须在画中画启动之前）
     func prepareForBackground() {
         prepareAudioSession()
         prepareCoexistenceIfNeeded()
@@ -379,6 +403,7 @@ final class VideoCallPiPKeepAliveController: NSObject {
                 lastError = "暂时不可开启"
                 onEvent?("画中画开启失败: 暂时不可开启")
                 onStateChange?()
+                scheduleRecovery("暂时不可开启")
                 return
             }
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
@@ -392,7 +417,10 @@ final class VideoCallPiPKeepAliveController: NSObject {
     }
 
     func stop() {
+        wanted = false
         pendingStart = false
+        recoveryWork?.cancel()
+        recoveryWork = nil
         followUpWork?.cancel()
         followUpWork = nil
         if controller?.isPictureInPictureActive == true {
@@ -403,8 +431,24 @@ final class VideoCallPiPKeepAliveController: NSObject {
     func shutdown() {
         stop()
         prepared = false
+        recoveryAttempts = 0
         privateNote = "未启动"
         lastError = ""
+    }
+
+    /// 被系统关掉或启动失败后的自动重启（最多 5 次，每次间隔 2 秒）
+    private func scheduleRecovery(_ reason: String) {
+        guard wanted, recoveryAttempts < 5, !isActive else { return }
+        recoveryAttempts += 1
+        onLog?("画中画恢复重试 #\(recoveryAttempts): \(reason)")
+        let item = DispatchWorkItem { [weak self] in
+            guard let self, self.wanted, !self.isActive else { return }
+            self.prepareCoexistenceIfNeeded()
+            self.requestStart()
+        }
+        recoveryWork?.cancel()
+        recoveryWork = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.0, execute: item)
     }
 
     private func schedulePostStartTransition() {
@@ -441,6 +485,9 @@ extension VideoCallPiPKeepAliveController: AVPictureInPictureControllerDelegate 
     func pictureInPictureControllerDidStartPictureInPicture(_ controller: AVPictureInPictureController) {
         DispatchQueue.main.async {
             self.lastError = ""
+            self.recoveryAttempts = 0
+            self.recoveryWork?.cancel()
+            self.recoveryWork = nil
             self.onEvent?("画中画已开启")
             self.onStateChange?()
             self.schedulePostStartTransition()
@@ -454,6 +501,8 @@ extension VideoCallPiPKeepAliveController: AVPictureInPictureControllerDelegate 
             self.prepared = false
             self.onEvent?("画中画已关闭")
             self.onStateChange?()
+            // 开关还开着却被关掉（系统回收/冲突/手动叉掉）→ 自动重启
+            self.scheduleRecovery("被系统关闭")
         }
     }
 
@@ -464,8 +513,10 @@ extension VideoCallPiPKeepAliveController: AVPictureInPictureControllerDelegate 
         let message = error.localizedDescription
         DispatchQueue.main.async {
             self.lastError = message
+            self.pendingStart = false
             self.onEvent?("画中画开启失败: \(message)")
             self.onStateChange?()
+            self.scheduleRecovery("开启失败")
         }
     }
 
