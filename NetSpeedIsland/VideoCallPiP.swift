@@ -390,10 +390,13 @@ final class VideoCallPiPKeepAliveController: NSObject {
 
     /// 更新悬浮小窗里的下行网速文字（compact 文本，如 0 / 500K / 12.3M）
     func updateSpeed(_ text: String) {
-        let apply = { [weak self] in
-            self?.speedLabel?.text = "↓ \(text)"
+        if Thread.isMainThread {
+            speedLabel?.text = "↓ \(text)"
+        } else {
+            DispatchQueue.main.async { [weak self] in
+                self?.speedLabel?.text = "↓ \(text)"
+            }
         }
-        if Thread.isMainThread { apply() } else { DispatchQueue.main.async(execute: apply) }
     }
 
     /// 开启开关 / 恢复时调用：预置私有并存适配（必须在画中画启动之前）
