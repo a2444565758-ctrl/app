@@ -306,7 +306,7 @@ final class VideoCallPiPKeepAliveController: NSObject {
     private static let normalHeight: CGFloat = 36
     private static let hiddenHeight: CGFloat = 1
     // 隐藏态窗口实际高度：可见部分只有 1pt 细线，但窗口仍保留 44pt 高，手指好按住拖动
-    private static let hiddenTouchHeight: CGFloat = 44
+    private static let hiddenTouchHeight: CGFloat = 28
     private(set) var floatHeight: CGFloat = VideoCallPiPKeepAliveController.normalHeight
 
     func setup() {
@@ -365,7 +365,7 @@ final class VideoCallPiPKeepAliveController: NSObject {
         }
     }
 
-    /// 调整悬浮小窗：隐藏态窗口仍保留 132×44 的透明触摸区，只把可见胶囊画成 1pt 细线，方便拖动
+    /// 调整悬浮小窗：隐藏态窗口仍保留 132×28 的透明触摸区，只把可见胶囊画成 1pt 细线，方便拖动
     private func applyFloatHeight(_ height: CGFloat, log: Bool = true) {
         guard let vc = contentController else { return }
         floatHeight = height
