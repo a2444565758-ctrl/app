@@ -49,7 +49,7 @@ struct ContentView: View {
                     .font(.subheadline)
 
                     if service.pipEnabled, service.pipSourceView != nil {
-                        Text("开启后会立即弹出 132×36 的悬浮小窗（深色胶囊，显示 ↓ 下行网速）。在 App 内把它拖到屏幕边缘，等第二个小窗自动弹出（触发灵动岛与画中画并存），之后主小窗会自动缩到 1pt 隐藏，切后台即可看到灵动岛。再次关开本开关可恢复 36pt 小窗重新触发。被系统关掉会自动重启，关闭开关即停止。此开关依赖系统内部接口，仅实验用。")
+                        Text("开启后会立即弹出 132×36 的悬浮小窗（深色胶囊，显示 ↓ 下行网速）。在 App 内把它拖到屏幕边缘，等第二个小窗自动弹出（触发灵动岛与画中画并存），之后主小窗会自动缩成 1pt 细线隐藏（窗口仍保留 44pt 透明触摸区，按住就能拖），切后台即可看到灵动岛。再次关开本开关可恢复 36pt 小窗重新触发。被系统关掉会自动重启，关闭开关即停止。此开关依赖系统内部接口，仅实验用。")
                             .font(.caption2)
                             .foregroundStyle(.secondary)
                             .frame(maxWidth: .infinity, alignment: .leading)

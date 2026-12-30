@@ -270,6 +270,9 @@ final class VideoCallPiPKeepAliveController: NSObject {
     private(set) var isPossible = false
     /// 悬浮小窗里的网速文字标签
     private var speedLabel: UILabel?
+    /// 胶囊主体与它的高度约束（用于隐藏态只画 1pt 细线）
+    private weak var pillView: UIView?
+    private var pillHeightConstraint: NSLayoutConstraint?
     /// 第二画中画触发源视图（模拟其他 App 自动弹出视频小窗，触发系统并存状态）
     let triggerSourceView = PiPSourceView()
     private var triggerController: AVPictureInPictureController?
@@ -302,6 +305,8 @@ final class VideoCallPiPKeepAliveController: NSObject {
     // 悬浮小窗高度：默认 36pt 胶囊；并存触发成功后自动缩到 1pt（几乎看不见，但会话仍在）
     private static let normalHeight: CGFloat = 36
     private static let hiddenHeight: CGFloat = 1
+    // 隐藏态窗口实际高度：可见部分只有 1pt 细线，但窗口仍保留 44pt 高，手指好按住拖动
+    private static let hiddenTouchHeight: CGFloat = 44
     private(set) var floatHeight: CGFloat = VideoCallPiPKeepAliveController.normalHeight
 
     func setup() {
@@ -360,14 +365,18 @@ final class VideoCallPiPKeepAliveController: NSObject {
         }
     }
 
-    /// 调整悬浮小窗高度：改 VideoCall 内容控制器的 preferredContentSize，系统会随之缩放小窗
+    /// 调整悬浮小窗：隐藏态窗口仍保留 132×44 的透明触摸区，只把可见胶囊画成 1pt 细线，方便拖动
     private func applyFloatHeight(_ height: CGFloat, log: Bool = true) {
         guard let vc = contentController else { return }
         floatHeight = height
-        vc.preferredContentSize = CGSize(width: 132, height: height)
+        let hidden = height < 2
+        let windowHeight = hidden ? Self.hiddenTouchHeight : height
+        vc.preferredContentSize = CGSize(width: 132, height: windowHeight)
+        pillHeightConstraint?.constant = hidden ? Self.hiddenHeight : height
+        pillView?.layer.cornerRadius = hidden ? 0.5 : min(18, height / 2)
         vc.view.setNeedsLayout()
         vc.view.layoutIfNeeded()
-        if log { onLog?("主小窗高度 = \(Int(height))pt") }
+        if log { onLog?("主小窗高度 = \(Int(height))pt (触摸区 \(Int(windowHeight))pt)") }
     }
 
     /// 前后台切换时调用：只要开关开着，就保证画中画还活着（意外被关掉则重启）
@@ -398,15 +407,18 @@ final class VideoCallPiPKeepAliveController: NSObject {
         label.lineBreakMode = .byClipping
         pill.addSubview(label)
 
+        let pillHeight = pill.heightAnchor.constraint(equalToConstant: Self.normalHeight)
         NSLayoutConstraint.activate([
             pill.leadingAnchor.constraint(equalTo: host.leadingAnchor),
             pill.trailingAnchor.constraint(equalTo: host.trailingAnchor),
-            pill.topAnchor.constraint(equalTo: host.topAnchor),
-            pill.bottomAnchor.constraint(equalTo: host.bottomAnchor),
+            pill.centerYAnchor.constraint(equalTo: host.centerYAnchor),
+            pillHeight,
             label.leadingAnchor.constraint(equalTo: pill.leadingAnchor, constant: 6),
             label.trailingAnchor.constraint(equalTo: pill.trailingAnchor, constant: -6),
             label.centerYAnchor.constraint(equalTo: pill.centerYAnchor)
         ])
+        pillView = pill
+        pillHeightConstraint = pillHeight
         speedLabel = label
     }
 

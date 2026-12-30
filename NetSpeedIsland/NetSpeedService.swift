@@ -125,6 +125,20 @@ final class NetSpeedService: NSObject, ObservableObject, CLLocationManagerDelega
     // 后台停留不足该秒数时不重建活动，避免频繁切换 App 造成反复重建
     private let minBackgroundForRecreate: TimeInterval = 30
 
+    // 自动重建（实验）：后台到点重建活动，在系统限流前重新拿额度（2 秒档实测约 10 分钟变慢，所以提前 2 分钟）
+    private var autoRebuildCount: Int = 0
+    private var autoRebuildFailCount: Int = 0
+    private var autoRebuildAt: Date?
+    private var autoRebuildInterval: TimeInterval {
+        switch bgInterval {
+        case ..<2.5: return 8 * 60
+        case ..<3.5: return 12 * 60
+        case ..<4.5: return 25 * 60
+        case ..<6.0: return 35 * 60
+        default: return 60 * 60
+        }
+    }
+
     // 自愈与挂起诊断
     private var selfHealCount: Int = 0
     private var suspendCount: Int = 0
@@ -464,6 +478,7 @@ final class NetSpeedService: NSObject, ObservableObject, CLLocationManagerDelega
         isBackground = true
         bgTicks = 0
         bgEnteredAt = Date()
+        autoRebuildAt = Date().addingTimeInterval(autoRebuildInterval)
         lastBgDoneAt = nil
         maxBgDoneGap = 0
         // 后台摘要从进入后台重新起表
@@ -491,6 +506,7 @@ final class NetSpeedService: NSObject, ObservableObject, CLLocationManagerDelega
             recordEvent("回前台 (后台停留 \(String(format: "%.1f", lastBgSeconds)) 秒, 后台tick=\(bgTicks))")
         }
         isBackground = false
+        autoRebuildAt = nil
         if keepAlive {
             if !(audioPlayer?.isPlaying ?? false) {
                 selfHealAudio("回前台")
@@ -514,7 +530,7 @@ final class NetSpeedService: NSObject, ObservableObject, CLLocationManagerDelega
     }
 
     // 回到前台 / 点刷新按钮时重建实时活动：旧活动在后台可能已耗尽展示窗口，重建即重新拿到刷新窗口
-    private func recreateActivity() {
+    private func recreateActivity(auto: Bool = false) {
         guard isRunning else { return }
         let old = activity
         let fallback = NetSpeedAttributes.ContentState(
@@ -533,13 +549,35 @@ final class NetSpeedService: NSObject, ObservableObject, CLLocationManagerDelega
             activity = fresh
             lastSubmittedKey = stateKey(state)
             lastActivityUpdate = Date()
-            recreateCount += 1
-            recordEvent("重建活动 #\(recreateCount) 活动=\(String(fresh.id.prefix(4)))")
+            if auto {
+                autoRebuildCount += 1
+                recordEvent("自动重建 #\(autoRebuildCount) 活动=\(String(fresh.id.prefix(4)))")
+            } else {
+                recreateCount += 1
+                recordEvent("重建活动 #\(recreateCount) 活动=\(String(fresh.id.prefix(4)))")
+            }
             if let old { Task { await old.end(nil, dismissalPolicy: .immediate) } }
         } catch {
-            statusMessage = "重建实时活动失败：\(error.localizedDescription)"
-            recordEvent("重建活动失败: \(error.localizedDescription)")
+            if auto {
+                autoRebuildFailCount += 1
+                // 后台被拒时不频繁重试，2 分钟后再试一次
+                autoRebuildAt = Date().addingTimeInterval(120)
+                recordEvent("自动重建失败: \(error.localizedDescription)")
+                appendLog("自动重建失败: \(error.localizedDescription)")
+            } else {
+                statusMessage = "重建实时活动失败：\(error.localizedDescription)"
+                recordEvent("重建活动失败: \(error.localizedDescription)")
+            }
         }
+    }
+
+    /// 后台到点自动重建（实验）：验证 PiP 保活状态下后台能否直接 Activity.request
+    private func attemptAutoRebuild() {
+        autoRebuildAt = Date().addingTimeInterval(autoRebuildInterval)
+        guard isRunning, isBackground else { return }
+        appendLog("自动重建: 触发")
+        recreateActivity(auto: true)
+        refreshDiagnostics()
     }
 
     private func stateKey(_ s: NetSpeedAttributes.ContentState) -> String {
@@ -843,6 +881,9 @@ final class NetSpeedService: NSObject, ObservableObject, CLLocationManagerDelega
         if isBackground {
             bgTicks += 1
             digestTick(tickNow)
+            if let due = autoRebuildAt, tickNow >= due {
+                attemptAutoRebuild()
+            }
         }
 
         // 保活自愈：音频停止或定位停止时立刻重建
@@ -1178,7 +1219,7 @@ final class NetSpeedService: NSObject, ObservableObject, CLLocationManagerDelega
         定位: 授权=\(authText) upd=\(locationUpdating) 次数=\(locationUpdatesCount) 后台定位=\(locationManager.allowsBackgroundLocationUpdates)
         \(bgInfo)
         后台提交=\(bgSubmitCount) 后台完成=\(bgDoneCount) 延迟=\(latencyText) 后台最大完成间隔=\(gapText)
-        额度节省: 跳过更新=\(skipUpdateCount) 重建活动=\(recreateCount) 清理遗留=\(orphanCleanupCount) 手动刷新=\(manualRefreshCount) 按钮重建=成功\(manualRebuildOK)/失败\(manualRebuildFail)
+        额度节省: 跳过更新=\(skipUpdateCount) 重建活动=\(recreateCount) 清理遗留=\(orphanCleanupCount) 手动刷新=\(manualRefreshCount) 按钮重建=成功\(manualRebuildOK)/失败\(manualRebuildFail) 自动重建=成功\(autoRebuildCount)/失败\(autoRebuildFailCount)
         挂起次数=\(suspendCount) 自愈次数=\(selfHealCount)
         ——— 关键事件（保留2小时，新→旧）———
         \(eventText)
