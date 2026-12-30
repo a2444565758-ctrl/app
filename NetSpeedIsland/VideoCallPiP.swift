@@ -270,6 +270,12 @@ final class VideoCallPiPKeepAliveController: NSObject {
     private(set) var isPossible = false
     /// 悬浮小窗里的网速文字标签
     private var speedLabel: UILabel?
+    /// 第二画中画触发源视图（模拟其他 App 自动弹出视频小窗，触发系统并存状态）
+    let triggerSourceView = PiPSourceView()
+    private var triggerController: AVPictureInPictureController?
+    private var triggerVC: AVPictureInPictureVideoCallViewController?
+    private var triggerAttempts = 0
+    private var burstScheduled = false
     private(set) var lastError = ""
     private(set) var privateNote = "未启动"
     var isActive: Bool { controller?.isPictureInPictureActive ?? false }
@@ -468,6 +474,12 @@ final class VideoCallPiPKeepAliveController: NSObject {
         recoveryWork = nil
         followUpWork?.cancel()
         followUpWork = nil
+        burstScheduled = false
+        if let trigger = triggerController {
+            if trigger.isPictureInPictureActive { trigger.stopPictureInPicture() }
+            triggerController = nil
+            triggerVC = nil
+        }
         if controller?.isPictureInPictureActive == true {
             controller?.stopPictureInPicture()
         }
@@ -505,6 +517,7 @@ final class VideoCallPiPKeepAliveController: NSObject {
             self.onLog?("启动后并存处理: \(note)")
             self.onEvent?("画中画并存处理: \(note)")
             self.onStateChange?()
+            self.scheduleCoexistenceBurst()
             // 若读回不是 6，2.5 秒后再补一次（最多一次）
             if !note.contains("读回=6") {
                 let retry = DispatchWorkItem { [weak self] in
@@ -521,6 +534,64 @@ final class VideoCallPiPKeepAliveController: NSObject {
         }
         followUpWork = item
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.0, execute: item)
+    }
+
+    // MARK: - 并存触发（实验）：短暂起一个第二画中画，模拟其他 App 切后台自动弹出的视频小窗
+
+    private func scheduleCoexistenceBurst() {
+        guard !burstScheduled else { return }
+        burstScheduled = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in
+            self?.startBurstAttempt()
+        }
+    }
+
+    private func startBurstAttempt() {
+        guard wanted, isActive, triggerController == nil else { return }
+        let vc = AVPictureInPictureVideoCallViewController()
+        vc.preferredContentSize = CGSize(width: 88, height: 32)
+        vc.view.backgroundColor = .clear
+        vc.view.isOpaque = false
+        triggerVC = vc
+        let source = AVPictureInPictureController.ContentSource(activeVideoCallSourceView: triggerSourceView, contentViewController: vc)
+        guard let c = PiPPrivateBridge.makeHiddenController(source: source) else {
+            onLog?("并存触发小窗: 创建失败")
+            triggerVC = nil
+            return
+        }
+        c.requiresLinearPlayback = true
+        triggerController = c
+        triggerAttempts = 0
+        onLog?("并存触发小窗: 准备启动")
+        attemptBurstStart()
+    }
+
+    private func attemptBurstStart() {
+        guard let c = triggerController else { return }
+        if c.isPictureInPictureActive {
+            onLog?("并存触发小窗: 已开启")
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
+                guard let self, let tc = self.triggerController else { return }
+                tc.stopPictureInPicture()
+                self.triggerController = nil
+                self.triggerVC = nil
+                self.onLog?("并存触发小窗: 已关闭")
+            }
+            return
+        }
+        triggerAttempts += 1
+        if triggerAttempts > 12 {
+            triggerController = nil
+            triggerVC = nil
+            onLog?("并存触发小窗: 不可开启，已放弃")
+            return
+        }
+        if c.isPictureInPicturePossible {
+            c.startPictureInPicture()
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
+            self?.attemptBurstStart()
+        }
     }
 }
 

@@ -61,6 +61,7 @@ final class NetSpeedService: NSObject, ObservableObject, CLLocationManagerDelega
     private var pipLastError: String { pipController?.lastError ?? "" }
     private var pipPrivateNote: String { pipController?.privateNote ?? "未启动" }
     var pipSourceView: PiPSourceView? { pipController?.sourceView }
+    var pipTriggerSourceView: PiPSourceView? { pipController?.triggerSourceView }
 
     private var tickCount: Int = 0
     private var updateCount: Int = 0

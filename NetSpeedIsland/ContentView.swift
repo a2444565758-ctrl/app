@@ -123,6 +123,12 @@ struct ContentView: View {
                     .opacity(0.01)
                     .allowsHitTesting(false)
             }
+            if service.pipEnabled, let triggerView = service.pipTriggerSourceView {
+                PiPSourcePreview(view: triggerView)
+                    .frame(width: 44, height: 44)
+                    .opacity(0.01)
+                    .allowsHitTesting(false)
+            }
         }
         .onAppear {
             service.resumePiPIfNeeded()
