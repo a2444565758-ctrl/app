@@ -49,10 +49,24 @@ struct ContentView: View {
                     .font(.subheadline)
 
                     if service.pipEnabled, service.pipSourceView != nil {
-                        Text("开启后会立即弹出 132×36 的悬浮小窗（深色胶囊，显示 ↓ 下行网速）。在 App 内把它拖到屏幕边缘，等第二个小窗自动弹出（触发灵动岛与画中画并存），之后主小窗会自动缩成 1pt 细线隐藏（窗口仍保留 28pt 透明触摸区，按住就能拖），切后台即可看到灵动岛。再次关开本开关可恢复 36pt 小窗重新触发。被系统关掉会自动重启，关闭开关即停止。此开关依赖系统内部接口，仅实验用。")
+                        Text("开启后会立即弹出 132×36 的悬浮小窗（深色胶囊，显示 ↓ 下行网速）。在 App 内把它拖到屏幕边缘，等第二个小窗自动弹出（触发灵动岛与画中画并存），之后主小窗会自动缩成 1pt 细线隐藏，切后台即可看到灵动岛。需要重新拖到边缘触发时点下方按钮「展开小窗」；被系统关掉会自动重启，关闭开关即停止。此开关依赖系统内部接口，仅实验用。")
                             .font(.caption2)
                             .foregroundStyle(.secondary)
                             .frame(maxWidth: .infinity, alignment: .leading)
+                        Button {
+                            if service.pipFloatHidden {
+                                service.showPiPFloatingWindow()
+                            } else {
+                                service.hidePiPFloatingWindow()
+                            }
+                        } label: {
+                            Label(
+                                service.pipFloatHidden ? "展开小窗（36pt，可拖到边缘重触发）" : "隐藏小窗（1pt）",
+                                systemImage: service.pipFloatHidden ? "arrow.up.left.and.arrow.down.right" : "eye.slash"
+                            )
+                            .font(.caption)
+                        }
+                        .buttonStyle(.bordered)
                     }
 
                     VStack(alignment: .leading, spacing: 4) {
@@ -73,7 +87,7 @@ struct ContentView: View {
                             Text("10 秒").tag(10.0)
                         }
                         .pickerStyle(.segmented)
-                        Text("2 秒档约 12 分钟后灵动岛会变慢（3 秒更短），可长按灵动岛→刷新 恢复；长期挂机建议 4 秒以上。")
+                        Text("后台每档位到点前会自动重建活动续额度（2 秒→8 分、3 秒→12 分、4 秒→25 分、5 秒→35 分、10 秒→60 分），2 秒档也能长期不卡；仍可长按灵动岛→刷新手动恢复。")
                             .font(.caption2)
                             .foregroundStyle(.secondary)
                     }

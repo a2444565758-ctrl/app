@@ -62,6 +62,8 @@ final class NetSpeedService: NSObject, ObservableObject, CLLocationManagerDelega
     private var pipPrivateNote: String { pipController?.privateNote ?? "未启动" }
     var pipSourceView: PiPSourceView? { pipController?.sourceView }
     var pipTriggerSourceView: PiPSourceView? { pipController?.triggerSourceView }
+    /// 主小窗是否已缩到 1pt 隐藏
+    var pipFloatHidden: Bool { pipController?.isFloatHidden ?? false }
 
     private var tickCount: Int = 0
     private var updateCount: Int = 0
@@ -723,6 +725,20 @@ final class NetSpeedService: NSObject, ObservableObject, CLLocationManagerDelega
     func resumePiPIfNeeded() {
         guard pipEnabled, let pip = pipController else { return }
         pip.setWanted(true)
+    }
+
+    /// 主页按钮：展开小窗（36pt），方便拖到屏幕边缘重新触发并存
+    func showPiPFloatingWindow() {
+        guard pipEnabled, let pip = pipController else { return }
+        pip.showFloating()
+        refreshDiagnostics()
+    }
+
+    /// 主页按钮：把小窗缩回 1pt 隐藏
+    func hidePiPFloatingWindow() {
+        guard pipEnabled, let pip = pipController else { return }
+        pip.hideFloating()
+        refreshDiagnostics()
     }
 
     // MARK: - 后台定位保活

@@ -305,8 +305,6 @@ final class VideoCallPiPKeepAliveController: NSObject {
     // 悬浮小窗高度：默认 36pt 胶囊；并存触发成功后自动缩到 1pt（几乎看不见，但会话仍在）
     private static let normalHeight: CGFloat = 36
     private static let hiddenHeight: CGFloat = 1
-    // 隐藏态窗口实际高度：可见部分只有 1pt 细线，但窗口仍保留 44pt 高，手指好按住拖动
-    private static let hiddenTouchHeight: CGFloat = 28
     private(set) var floatHeight: CGFloat = VideoCallPiPKeepAliveController.normalHeight
 
     func setup() {
@@ -365,18 +363,40 @@ final class VideoCallPiPKeepAliveController: NSObject {
         }
     }
 
-    /// 调整悬浮小窗：隐藏态窗口仍保留 132×28 的透明触摸区，只把可见胶囊画成 1pt 细线，方便拖动
+    /// 调整悬浮小窗高度：改 preferredContentSize，系统会实时缩放窗口
+    /// （系统画中画窗口自带浅灰底色，透明不了，所以隐藏态就是真正的 1pt 细线）
     private func applyFloatHeight(_ height: CGFloat, log: Bool = true) {
         guard let vc = contentController else { return }
         floatHeight = height
-        let hidden = height < 2
-        let windowHeight = hidden ? Self.hiddenTouchHeight : height
-        vc.preferredContentSize = CGSize(width: 132, height: windowHeight)
-        pillHeightConstraint?.constant = hidden ? Self.hiddenHeight : height
-        pillView?.layer.cornerRadius = hidden ? 0.5 : min(18, height / 2)
+        vc.preferredContentSize = CGSize(width: 132, height: height)
+        pillHeightConstraint?.constant = height
+        pillView?.layer.cornerRadius = min(18, height / 2)
         vc.view.setNeedsLayout()
         vc.view.layoutIfNeeded()
-        if log { onLog?("主小窗高度 = \(Int(height))pt (触摸区 \(Int(windowHeight))pt)") }
+        if log {
+            let text = "主小窗高度 = \(Int(height))pt"
+            onLog?(text)
+            onEvent?(text)
+        }
+    }
+
+    /// 是否处于 1pt 隐藏态
+    var isFloatHidden: Bool { floatHeight < 2 }
+
+    /// 主页按钮：展开成 36pt 胶囊，方便拖到屏幕边缘，并重新开始等待第二小窗触发
+    func showFloating() {
+        guard wanted else { return }
+        applyFloatHeight(Self.normalHeight)
+        burstScheduled = false
+        if isActive { scheduleCoexistenceBurst() }
+        onStateChange?()
+    }
+
+    /// 主页按钮：缩回 1pt 隐藏
+    func hideFloating() {
+        guard wanted else { return }
+        applyFloatHeight(Self.hiddenHeight)
+        onStateChange?()
     }
 
     /// 前后台切换时调用：只要开关开着，就保证画中画还活着（意外被关掉则重启）
@@ -610,7 +630,7 @@ final class VideoCallPiPKeepAliveController: NSObject {
             return
         }
         triggerAttempts += 1
-        if triggerAttempts > 12 {
+        if triggerAttempts > 120 {
             triggerController = nil
             triggerVC = nil
             onLog?("并存触发小窗: 不可开启，已放弃")
@@ -636,6 +656,7 @@ extension VideoCallPiPKeepAliveController: AVPictureInPictureControllerDelegate 
             self.recoveryWork = nil
             self.onEvent?("画中画已开启")
             self.onStateChange?()
+            self.burstScheduled = false
             self.schedulePostStartTransition()
         }
     }
