@@ -299,11 +299,15 @@ final class VideoCallPiPKeepAliveController: NSObject {
     // 意外被系统关闭 / 开启失败后的自动恢复
     private var recoveryAttempts = 0
     private var recoveryWork: DispatchWorkItem?
+    // 悬浮小窗高度：默认 36pt 胶囊；并存触发成功后自动缩到 1pt（几乎看不见，但会话仍在）
+    private static let normalHeight: CGFloat = 36
+    private static let hiddenHeight: CGFloat = 1
+    private(set) var floatHeight: CGFloat = VideoCallPiPKeepAliveController.normalHeight
 
     func setup() {
         guard Self.isSupported, controller == nil else { return }
         let vc = AVPictureInPictureVideoCallViewController()
-        vc.preferredContentSize = CGSize(width: 132, height: 36)
+        vc.preferredContentSize = CGSize(width: 132, height: Self.normalHeight)
         vc.view.backgroundColor = .clear
         vc.view.isOpaque = false
         vc.view.clipsToBounds = true
@@ -347,11 +351,23 @@ final class VideoCallPiPKeepAliveController: NSObject {
         wanted = on
         if on {
             recoveryAttempts = 0
+            // 每次手动开启都先恢复成正常 36pt 胶囊，方便拖到屏幕边缘
+            applyFloatHeight(Self.normalHeight, log: false)
             prepareForBackground()
             if !isActive { requestStart() }
         } else {
             stop()
         }
+    }
+
+    /// 调整悬浮小窗高度：改 VideoCall 内容控制器的 preferredContentSize，系统会随之缩放小窗
+    private func applyFloatHeight(_ height: CGFloat, log: Bool = true) {
+        guard let vc = contentController else { return }
+        floatHeight = height
+        vc.preferredContentSize = CGSize(width: 132, height: height)
+        vc.view.setNeedsLayout()
+        vc.view.layoutIfNeeded()
+        if log { onLog?("主小窗高度 = \(Int(height))pt") }
     }
 
     /// 前后台切换时调用：只要开关开着，就保证画中画还活着（意外被关掉则重启）
@@ -576,6 +592,8 @@ final class VideoCallPiPKeepAliveController: NSObject {
                 self.triggerController = nil
                 self.triggerVC = nil
                 self.onLog?("并存触发小窗: 已关闭")
+                // 触发完成：主小窗自动缩到 1pt 隐藏，不再挡视线（会话仍保持活跃）
+                self.applyFloatHeight(Self.hiddenHeight)
             }
             return
         }
