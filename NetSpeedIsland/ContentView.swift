@@ -149,46 +149,13 @@ struct ContentView: View {
                         .font(.caption)
                 }
             }
-            if let err = s.errorText {
-                Text(err)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-            if let dbg = s.debugText {
-                Text("调试: \(dbg)")
-                    .font(.system(size: 9, design: .monospaced))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(2)
-            }
-            batteryRow("当前电池容量", mAhText(s.currentCapacity))
-            batteryRow("设计最大容量", mAhText(s.designCapacity))
-            batteryRow("有效最大容量", maxCapacityText(s))
-            batteryRow("充电周期", s.cycleCount.map { "\($0) 次" } ?? "—")
-            Divider()
-            batteryRow("当前电压", s.voltageMv.map { "\($0) mV" } ?? "—")
-            batteryRow("当前电流", s.amperageMa.map { "\($0) mA" } ?? "—")
-            batteryRow("当前充电功率", wattsText(s))
-            batteryRow("电池温度", s.temperatureC.map { String(format: "%.1f °C", $0) } ?? "—")
+            batteryRow("当前电量", s.levelPercent.map { "\($0)%" } ?? "—")
+            batteryRow("充电状态", s.chargeStateText)
+            batteryRow("低电量模式", s.lowPowerMode ? "开" : "关")
+            Text("容量 mAh、循环次数、电压电流、充电功率、电池温度属于系统私有信息，iOS 27 只允许电脑端工具（如 iMazing）通过诊断服务读取，App 内读不到。")
+                .font(.caption2)
+                .foregroundStyle(.secondary)
         }
-    }
-
-    private func mAhText(_ v: Int?) -> String {
-        guard let v else { return "—" }
-        return "\(v) mAh"
-    }
-
-    private func maxCapacityText(_ s: BatterySnapshot) -> String {
-        guard let v = s.maxCapacity else { return "—" }
-        if let delta = s.healthDeltaPercent {
-            return "\(v) mAh (\(String(format: "%+.1f", delta))%)"
-        }
-        return "\(v) mAh"
-    }
-
-    private func wattsText(_ s: BatterySnapshot) -> String {
-        guard let w = s.chargingWatts else { return "—" }
-        if w <= 0.05 { return s.isCharging ? "0.0 W" : "未充电" }
-        return String(format: "%.1f W", w)
     }
 
     private func batteryRow(_ name: String, _ value: String) -> some View {
