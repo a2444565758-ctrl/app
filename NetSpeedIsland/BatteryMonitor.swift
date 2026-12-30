@@ -12,6 +12,7 @@ struct BatterySnapshot: Equatable {
     var temperatureC: Double?      // 电池温度 °C
     var isCharging: Bool = false
     var errorText: String?
+    var debugText: String?
 
     /// 有效最大相对设计最大的偏差百分比，例如 +7.4
     var healthDeltaPercent: Double? {
@@ -74,31 +75,41 @@ final class BatteryMonitor: ObservableObject {
             snapshot = snap
             return
         }
-        guard let dictPtr = "AppleSmartBattery".withCString({ io.matching($0) }) else {
-            snap.errorText = "未找到电池服务"
-            snapshot = snap
-            return
+        // 依次尝试几个电池服务名，取第一个能读出属性的
+        var raw: [String: Any]?
+        var debugParts: [String] = []
+        for name in ["AppleSmartBattery", "IOPMPowerSource"] {
+            guard let dictPtr = name.withCString({ io.matching($0) }) else {
+                debugParts.append("\(name):匹配失败")
+                continue
+            }
+            // IOServiceGetMatchingService 接管并释放 matching 字典的 +1 引用，这里传裸指针
+            let service = io.getService(0, dictPtr)
+            guard service != 0 else {
+                debugParts.append("\(name):无服务")
+                continue
+            }
+            var propsPtr: UnsafeMutableRawPointer?
+            // allocator 传 nil 等价于 kCFAllocatorDefault
+            let kr = io.createProps(service, &propsPtr, nil, 0)
+            io.release(service)
+            guard kr == 0, let p = propsPtr else {
+                debugParts.append("\(name):kr=\(kr)")
+                continue
+            }
+            // 属性字典是 +1 返回，takeRetainedValue 把这份引用交给 ARC 释放一次
+            let cfProps = Unmanaged<CFDictionary>.fromOpaque(p).takeRetainedValue()
+            let dict = (cfProps as NSDictionary) as? [String: Any] ?? [:]
+            debugParts.append("\(name):键=\(dict.count)")
+            if raw == nil, !dict.isEmpty {
+                raw = dict
+                let sampleKeys = dict.keys.sorted().prefix(6).joined(separator: ",")
+                debugParts.append("样例:\(sampleKeys)")
+            }
         }
-        // IOServiceGetMatchingService 接管并释放 matching 字典的 +1 引用，这里传裸指针
-        let service = io.getService(0, dictPtr)
-        guard service != 0 else {
-            snap.errorText = "未找到电池服务"
-            snapshot = snap
-            return
-        }
-        var propsPtr: UnsafeMutableRawPointer?
-        // allocator 传 nil 等价于 kCFAllocatorDefault
-        let kr = io.createProps(service, &propsPtr, nil, 0)
-        io.release(service)
-        guard kr == 0, let p = propsPtr else {
-            snap.errorText = "读取电池属性失败(\(kr))"
-            snapshot = snap
-            return
-        }
-        // 属性字典是 +1 返回，takeRetainedValue 把这份引用交给 ARC 释放一次
-        let cfProps = Unmanaged<CFDictionary>.fromOpaque(p).takeRetainedValue()
-        guard let raw = (cfProps as NSDictionary) as? [String: Any] else {
-            snap.errorText = "电池属性格式异常"
+        snap.debugText = debugParts.joined(separator: " ")
+        guard let raw else {
+            snap.errorText = "读不到电池属性（系统可能限制第三方 App 访问 IOKit）"
             snapshot = snap
             return
         }

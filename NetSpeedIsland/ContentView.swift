@@ -154,6 +154,12 @@ struct ContentView: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
+            if let dbg = s.debugText {
+                Text("调试: \(dbg)")
+                    .font(.system(size: 9, design: .monospaced))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+            }
             batteryRow("当前电池容量", mAhText(s.currentCapacity))
             batteryRow("设计最大容量", mAhText(s.designCapacity))
             batteryRow("有效最大容量", maxCapacityText(s))
