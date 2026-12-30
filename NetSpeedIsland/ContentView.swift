@@ -40,7 +40,7 @@ struct ContentView: View {
                     .font(.subheadline)
 
                     Toggle(
-                        "画中画保活（0.1pt 隐藏 + 并存适配，实验）",
+                        "画中画小窗保活（贴边小窗显示网速，实验）",
                         isOn: Binding(
                             get: { service.pipEnabled },
                             set: { service.setPiPKeepAlive($0) }
@@ -49,7 +49,7 @@ struct ContentView: View {
                     .font(.subheadline)
 
                     if service.pipEnabled, service.pipSourceView != nil {
-                        Text("画中画内联源已挂在页面底层（透明看不见）。开启后会立即启动 0.1pt 隐藏的 VideoCall 画中画并全程常驻（回前台也不关，照 GlobalRefresh 实测做法），同时尝试用私有适配写入并存类型 6；被系统关掉会自动重启，关闭开关即停止。此开关依赖系统内部接口，仅实验用。")
+                        Text("开启后会立即弹出 132×36 的悬浮小窗（深色胶囊，显示 ↓ 下行网速）并全程常驻：在桌面和其他 App 里会贴在屏幕边缘，可拖动；同时尝试用私有适配写入并存类型 6。被系统关掉会自动重启，关闭开关即停止。此开关依赖系统内部接口，仅实验用。")
                             .font(.caption2)
                             .foregroundStyle(.secondary)
                             .frame(maxWidth: .infinity, alignment: .leading)

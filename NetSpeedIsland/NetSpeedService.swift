@@ -916,6 +916,8 @@ final class NetSpeedService: NSObject, ObservableObject, CLLocationManagerDelega
         // 优化4：读数整数化缩短，最长 4 字符
         let compact = humanCompact(Double(shownDown))
         lastSubmittedCompact = compact
+        // 悬浮小窗（画中画保活）同步显示下行网速
+        if pipEnabled, let pip = pipController { pip.updateSpeed(compact) }
 
         // 与上次提交内容完全一致时不调用 update，节省灵动岛后台更新额度
         let state = NetSpeedAttributes.ContentState(

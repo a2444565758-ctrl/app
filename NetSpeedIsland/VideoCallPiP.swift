@@ -268,6 +268,8 @@ final class VideoCallPiPKeepAliveController: NSObject {
 
     let sourceView = PiPSourceView()
     private(set) var isPossible = false
+    /// 悬浮小窗里的网速文字标签
+    private var speedLabel: UILabel?
     private(set) var lastError = ""
     private(set) var privateNote = "未启动"
     var isActive: Bool { controller?.isPictureInPictureActive ?? false }
@@ -295,12 +297,11 @@ final class VideoCallPiPKeepAliveController: NSObject {
     func setup() {
         guard Self.isSupported, controller == nil else { return }
         let vc = AVPictureInPictureVideoCallViewController()
-        vc.preferredContentSize = CGSize(width: 300, height: 0.1)
+        vc.preferredContentSize = CGSize(width: 132, height: 36)
         vc.view.backgroundColor = .clear
         vc.view.isOpaque = false
-        vc.view.layer.backgroundColor = UIColor.clear.cgColor
-        vc.view.layer.isOpaque = false
         vc.view.clipsToBounds = true
+        configureFloatingContent(in: vc.view)
         contentController = vc
 
         let source = AVPictureInPictureController.ContentSource(
@@ -352,6 +353,47 @@ final class VideoCallPiPKeepAliveController: NSObject {
         guard wanted else { return }
         prepareForBackground()
         if !isActive { requestStart() }
+    }
+
+    /// 悬浮小窗内容：深色圆角胶囊 + 青色下行网速小字
+    private func configureFloatingContent(in host: UIView) {
+        let pill = UIView()
+        pill.translatesAutoresizingMaskIntoConstraints = false
+        pill.backgroundColor = UIColor(red: 0.07, green: 0.07, blue: 0.09, alpha: 1)
+        pill.layer.cornerRadius = 18
+        pill.layer.cornerCurve = .continuous
+        pill.clipsToBounds = true
+        host.addSubview(pill)
+
+        let label = UILabel()
+        label.translatesAutoresizingMaskIntoConstraints = false
+        label.text = "↓ —"
+        label.font = UIFont.monospacedDigitSystemFont(ofSize: 15, weight: .semibold)
+        label.textColor = UIColor(red: 0.35, green: 0.85, blue: 0.95, alpha: 1)
+        label.textAlignment = .center
+        label.adjustsFontSizeToFitWidth = true
+        label.minimumScaleFactor = 0.6
+        label.lineBreakMode = .byClipping
+        pill.addSubview(label)
+
+        NSLayoutConstraint.activate([
+            pill.leadingAnchor.constraint(equalTo: host.leadingAnchor),
+            pill.trailingAnchor.constraint(equalTo: host.trailingAnchor),
+            pill.topAnchor.constraint(equalTo: host.topAnchor),
+            pill.bottomAnchor.constraint(equalTo: host.bottomAnchor),
+            label.leadingAnchor.constraint(equalTo: pill.leadingAnchor, constant: 6),
+            label.trailingAnchor.constraint(equalTo: pill.trailingAnchor, constant: -6),
+            label.centerYAnchor.constraint(equalTo: pill.centerYAnchor)
+        ])
+        speedLabel = label
+    }
+
+    /// 更新悬浮小窗里的下行网速文字（compact 文本，如 0 / 500K / 12.3M）
+    func updateSpeed(_ text: String) {
+        let apply = { [weak self] in
+            self?.speedLabel?.text = "↓ \(text)"
+        }
+        if Thread.isMainThread { apply() } else { DispatchQueue.main.async(execute: apply) }
     }
 
     /// 开启开关 / 恢复时调用：预置私有并存适配（必须在画中画启动之前）
