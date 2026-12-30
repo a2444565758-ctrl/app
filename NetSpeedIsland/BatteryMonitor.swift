@@ -32,9 +32,11 @@ struct BatterySnapshot: Equatable {
 final class BatteryMonitor: ObservableObject {
     @Published private(set) var snapshot = BatterySnapshot()
 
-    private typealias MatchingFn = @convention(c) (UnsafePointer<CChar>) -> Unmanaged<CFMutableDictionary>?
-    private typealias GetServiceFn = @convention(c) (UInt32, CFMutableDictionary?) -> UInt32
-    private typealias CreatePropsFn = @convention(c) (UInt32, UnsafeMutablePointer<Unmanaged<CFMutableDictionary>?>?, CFAllocator?, UInt32) -> Int32
+    // 用裸指针而不是 Unmanaged/CF 对象传这些参数：matching 字典的 +1 引用由 IOServiceGetMatchingService 接管并释放，
+    // 如果交给 Swift ARC 管理会被重复释放导致闪退（EXC_BAD_ACCESS）
+    private typealias MatchingFn = @convention(c) (UnsafePointer<CChar>) -> UnsafeMutableRawPointer?
+    private typealias GetServiceFn = @convention(c) (UInt32, UnsafeMutableRawPointer?) -> UInt32
+    private typealias CreatePropsFn = @convention(c) (UInt32, UnsafeMutablePointer<UnsafeMutableRawPointer?>?, UnsafeRawPointer?, UInt32) -> Int32
     private typealias ReleaseFn = @convention(c) (UInt32) -> Int32
 
     private struct IOKit {
@@ -72,24 +74,31 @@ final class BatteryMonitor: ObservableObject {
             snapshot = snap
             return
         }
-        let matching = "AppleSmartBattery".withCString { io.matching($0) }
-        guard let dict = matching else {
+        guard let dictPtr = "AppleSmartBattery".withCString({ io.matching($0) }) else {
             snap.errorText = "未找到电池服务"
             snapshot = snap
             return
         }
-        // IOServiceGetMatchingService 会接管 matching 字典的引用计数
-        let service = io.getService(0, dict.takeRetainedValue())
+        // IOServiceGetMatchingService 接管并释放 matching 字典的 +1 引用，这里传裸指针
+        let service = io.getService(0, dictPtr)
         guard service != 0 else {
             snap.errorText = "未找到电池服务"
             snapshot = snap
             return
         }
-        var propsRef: Unmanaged<CFMutableDictionary>?
-        let kr = io.createProps(service, &propsRef, kCFAllocatorDefault, 0)
+        var propsPtr: UnsafeMutableRawPointer?
+        // allocator 传 nil 等价于 kCFAllocatorDefault
+        let kr = io.createProps(service, &propsPtr, nil, 0)
         io.release(service)
-        guard kr == 0, let raw = propsRef?.takeRetainedValue() as? [String: Any] else {
+        guard kr == 0, let p = propsPtr else {
             snap.errorText = "读取电池属性失败(\(kr))"
+            snapshot = snap
+            return
+        }
+        // 属性字典是 +1 返回，takeRetainedValue 把这份引用交给 ARC 释放一次
+        let cfProps = Unmanaged<CFDictionary>.fromOpaque(p).takeRetainedValue()
+        guard let raw = (cfProps as NSDictionary) as? [String: Any] else {
+            snap.errorText = "电池属性格式异常"
             snapshot = snap
             return
         }
